@@ -2,15 +2,18 @@
 //!
 //! References are found by syntax. Data flow is not followed: a value copied into another
 //! variable is not traced, and unreachable code is reported like any other.
+use std::collections::HashSet;
+
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, BindingIdentifier, BindingPattern, CallExpression, ComputedMemberExpression,
-    ExportAllDeclaration, ExportFromDeclaration, Expression, ImportDeclaration, ImportExpression, NewExpression, PropertyKey, Statement,
-    StaticMemberExpression, StringLiteral, VariableDeclarator,
+    Argument, AssignmentExpression, AssignmentPattern, AssignmentTarget, AssignmentTargetProperty, BindingIdentifier, BindingPattern,
+    CallExpression, ComputedMemberExpression, ExportAllDeclaration, ExportFromDeclaration, Expression, FormalParameter, ImportDeclaration,
+    ImportExpression, MemberExpression, NewExpression, PropertyKey, Statement, StaticMemberExpression, StringLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
+use oxc_syntax::operator::BinaryOperator;
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::Limitation;
@@ -117,6 +120,7 @@ pub fn analyze(source: &str, limits: &Limits) -> JsReport {
         hex_names: 0,
         encoded: None,
         table: None,
+        addressed: HashSet::new(),
     };
     finder.visit_program(&parsed.program);
     finder.finish_obfuscation(source);
@@ -151,6 +155,8 @@ struct Finder {
     hex_names: usize,
     encoded: Option<u32>,
     table: Option<u32>,
+    /// Literals that belong to a larger expression which was already read as an address.
+    addressed: HashSet<u32>,
 }
 
 /// Converts byte offsets to one-based lines and columns in a single pass.
@@ -178,23 +184,63 @@ fn locate(source: &str, mut found: Vec<Found>) -> Vec<Reference> {
     out
 }
 
-/// The literal text at the start of an expression, if there is any.
-fn literal_prefix(e: &Expression) -> Option<String> {
+/// The value of an expression that is made of literals only.
+fn constant(e: &Expression, depth: usize) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
     match e.get_inner_expression() {
         Expression::StringLiteral(s) => s.value.as_str().map(str::to_owned),
-        Expression::TemplateLiteral(t) => t.quasis.first().map(|q| q.value.raw.as_str().to_owned()),
-        Expression::BinaryExpression(b) => {
-            let mut left = &b.left;
-            for _ in 0..64 {
-                match left.get_inner_expression() {
-                    Expression::BinaryExpression(inner) => left = &inner.left,
-                    Expression::StringLiteral(s) => return s.value.as_str().map(str::to_owned),
-                    _ => return None,
-                }
-            }
-            None
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            t.quasis.first().and_then(|q| q.value.cooked.as_ref()).and_then(|c| c.as_str()).map(str::to_owned)
+        }
+        Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+            Some(constant(&b.left, depth - 1)? + &constant(&b.right, depth - 1)?)
         }
         _ => None,
+    }
+}
+
+/// Literal text at the start of an expression.
+struct Prefix {
+    text: String,
+    /// False if a computed part follows.
+    whole: bool,
+    /// Where the first literal starts.
+    at: u32,
+}
+
+fn literal_prefix(e: &Expression) -> Option<Prefix> {
+    let whole = constant(e, 12);
+    let mut current = e.get_inner_expression();
+    for _ in 0..200 {
+        let text = match current {
+            Expression::BinaryExpression(b) if b.operator == BinaryOperator::Addition => {
+                current = b.left.get_inner_expression();
+                continue;
+            }
+            Expression::StringLiteral(s) => s.value.as_str().map(str::to_owned),
+            Expression::TemplateLiteral(t) => {
+                t.quasis.first().and_then(|q| q.value.cooked.as_ref()).and_then(|c| c.as_str()).map(str::to_owned)
+            }
+            _ => None,
+        }?;
+        let at = current.span().start;
+        return Some(match whole {
+            Some(text) => Prefix { text, whole: true, at },
+            None => Prefix { text, whole: false, at },
+        });
+    }
+    None
+}
+
+impl Prefix {
+    /// Scheme and host, but only if the host is complete. Otherwise a password or key
+    /// in front of `@` could be mistaken for it.
+    fn origin(&self) -> Option<String> {
+        let url = self.text.trim();
+        let ends = url.split_once("//").is_some_and(|(_, rest)| rest.contains(['/', '?', '#', '\\']));
+        if self.whole || ends { origin_only(url) } else { None }
     }
 }
 
@@ -202,67 +248,106 @@ fn is_remote(url: &str) -> bool {
     let u = url.trim_start().to_ascii_lowercase();
     ["http://", "https://", "//"].iter().any(|p| u.starts_with(p))
 }
-fn origin_of(url: &str) -> Option<String> {
-    let u = url.trim();
-    // A scheme-relative address keeps its leading slashes.
-    origin_only(u)
+/// Name of a browser function whose real name is built while the code runs.
+pub const COMPUTED: &str = "[computed name]";
+
+/// Names that may be copied from string literals. Other text could be a secret.
+fn is_known_name(name: &str) -> bool {
+    known_namespace(name)
+        || GLOBALS.contains(&name)
+        || matches!(
+            name,
+            "chrome"
+                | "browser"
+                | "eval"
+                | "Function"
+                | "constructor"
+                | "fetch"
+                | "XMLHttpRequest"
+                | "WebSocket"
+                | "EventSource"
+                | "setTimeout"
+                | "setInterval"
+                | "importScripts"
+                | "Worker"
+                | "SharedWorker"
+                | "WebAssembly"
+                | "navigator"
+                | "sendBeacon"
+        )
 }
 
 /// Splits `a.b["c"]` into names, outermost root first. Stops at anything computed.
-fn chain<'e>(e: &'e Expression, out: &mut Vec<&'e str>) -> bool {
+fn chain(e: &Expression, depth: usize) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
     let mut current = e.get_inner_expression();
-    let start = out.len();
     for _ in 0..12 {
         match current {
             Expression::Identifier(i) => {
-                out.push(i.name.as_str());
-                if let Some(added) = out.get_mut(start..) {
-                    added.reverse();
+                out.push(i.name.as_str().to_owned());
+                out.reverse();
+                while out.len() > 1 && out.first().is_some_and(|n| GLOBALS.contains(&n.as_str())) {
+                    out.remove(0);
                 }
-                return true;
+                return Some(out);
             }
             Expression::StaticMemberExpression(m) => {
-                out.push(m.property.name.as_str());
+                out.push(m.property.name.as_str().to_owned());
                 current = m.object.get_inner_expression();
             }
             Expression::ComputedMemberExpression(m) => {
-                let Expression::StringLiteral(s) = m.expression.get_inner_expression() else { return false };
-                let Some(s) = s.value.as_str() else { return false };
-                out.push(s);
+                out.push(computed_name(&m.expression)?);
                 current = m.object.get_inner_expression();
             }
             Expression::ChainExpression(c) => match c.expression.as_member_expression() {
-                Some(oxc_ast::ast::MemberExpression::StaticMemberExpression(m)) => {
-                    out.push(m.property.name.as_str());
+                Some(MemberExpression::StaticMemberExpression(m)) => {
+                    out.push(m.property.name.as_str().to_owned());
                     current = m.object.get_inner_expression();
                 }
-                _ => return false,
+                Some(MemberExpression::ComputedMemberExpression(m)) => {
+                    out.push(computed_name(&m.expression)?);
+                    current = m.object.get_inner_expression();
+                }
+                _ => return None,
             },
-            _ => return false,
+            // `(0, eval)` calls the last value.
+            Expression::SequenceExpression(s) => current = s.expressions.last()?.get_inner_expression(),
+            // `browser ?? chrome` and similar choices between the two API roots.
+            Expression::LogicalExpression(l) if depth > 0 && (is_root(&l.left, depth - 1) || is_root(&l.right, depth - 1)) => {
+                out.push("chrome".to_owned());
+                out.reverse();
+                return Some(out);
+            }
+            Expression::ConditionalExpression(c)
+                if depth > 0 && (is_root(&c.consequent, depth - 1) || is_root(&c.alternate, depth - 1)) =>
+            {
+                out.push("chrome".to_owned());
+                out.reverse();
+                return Some(out);
+            }
+            _ => return None,
         }
     }
-    false
+    None
 }
 
-/// Drops `window.` and similar prefixes.
-fn path_of<'e>(e: &'e Expression) -> Option<Vec<&'e str>> {
-    let mut names = Vec::new();
-    if !chain(e, &mut names) {
-        return None;
-    }
-    while names.len() > 1 && names.first().is_some_and(|n| GLOBALS.contains(n)) {
-        names.remove(0);
-    }
-    Some(names)
+fn computed_name(e: &Expression) -> Option<String> {
+    constant(e, 12).map(|n| if is_known_name(&n) { n } else { "?".to_owned() })
 }
 
-fn browser_api(names: &[&str]) -> Option<String> {
+fn is_root(e: &Expression, depth: usize) -> bool {
+    chain(e, depth).is_some_and(|n| matches!(n.as_slice(), [one] if one == "chrome" || one == "browser"))
+}
+
+const CHOICES: usize = 3;
+
+fn browser_api(names: &[String]) -> Option<String> {
     let (root, rest) = names.split_first()?;
-    let namespace = *rest.first()?;
-    if !matches!(*root, "chrome" | "browser") || !known_namespace(namespace) {
+    let namespace = rest.first()?;
+    if !matches!(root.as_str(), "chrome" | "browser") || !known_namespace(namespace) {
         return None;
     }
-    Some(label(&rest.iter().take(2).copied().collect::<Vec<_>>().join(".")))
+    Some(label(&rest.iter().take(2).filter(|n| *n != "?").map(String::as_str).collect::<Vec<_>>().join(".")))
 }
 
 fn argument<'e, 'a>(arguments: &'e [Argument<'a>], index: usize) -> Option<&'e Expression<'a>> {
@@ -282,18 +367,28 @@ impl Finder {
         }
     }
 
-    fn remote_import(&mut self, url: &str, span: Span) {
-        if is_remote(url) {
-            self.add(Category::RemoteCode, "import from a remote address", origin_of(url), span);
+    fn remote_import(&mut self, url: &Prefix, span: Span) {
+        if is_remote(&url.text) {
+            self.add(Category::RemoteCode, "import from a remote address", url.origin(), span);
         }
     }
 
     fn callee(&mut self, callee: &Expression, arguments: &[Argument], span: Span, is_new: bool) {
         let first = argument(arguments, 0);
-        let first_text = first.and_then(literal_prefix);
-        let origin = first_text.as_deref().filter(|u| u.contains("//")).and_then(origin_of);
-        if let Some(names) = path_of(callee) {
-            match names.as_slice() {
+        let mut first_text = first.and_then(literal_prefix);
+        if let Some(mut names) = chain(callee, CHOICES) {
+            // `eval.call(…)` and `Reflect.construct(Function, …)` run the same function.
+            if names.len() > 1 && names.last().is_some_and(|n| matches!(n.as_str(), "call" | "apply" | "bind")) {
+                names.pop();
+                first_text = argument(arguments, 1).and_then(literal_prefix);
+            }
+            if matches!(names.as_slice(), [a, b] if a == "Reflect" && (b == "construct" || b == "apply")) {
+                names = first.and_then(|f| chain(f, CHOICES)).unwrap_or_default();
+                first_text = None;
+            }
+            let remote = first_text.as_ref().is_some_and(|t| is_remote(&t.text));
+            let origin = first_text.as_ref().filter(|t| t.text.contains("//")).and_then(Prefix::origin);
+            match names.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
                 ["eval"] if !is_new => self.add(Category::DynamicExecution, "eval", None, span),
                 ["Function"] => self.add(Category::DynamicExecution, "Function constructor", None, span),
                 ["setTimeout" | "setInterval"] if first_text.is_some() => self.add(Category::DynamicExecution, "string timer", None, span),
@@ -302,12 +397,12 @@ impl Finder {
                 }
                 ["importScripts"] => {
                     for a in arguments.iter().filter_map(Argument::as_expression) {
-                        if let Some(url) = literal_prefix(a).filter(|u| is_remote(u)) {
-                            self.add(Category::RemoteCode, "importScripts from a remote address", origin_of(&url), span);
+                        if let Some(url) = literal_prefix(a).filter(|u| is_remote(&u.text)) {
+                            self.add(Category::RemoteCode, "importScripts from a remote address", url.origin(), span);
                         }
                     }
                 }
-                ["Worker" | "SharedWorker"] if first_text.as_deref().is_some_and(is_remote) => {
+                ["Worker" | "SharedWorker"] if remote => {
                     self.add(Category::RemoteCode, "worker from a remote address", origin, span);
                 }
                 ["fetch"] => self.add(Category::Network, "fetch", origin, span),
@@ -323,6 +418,57 @@ impl Finder {
             && first_text.is_some()
         {
             self.add(Category::DynamicExecution, "constructor call with a string", None, span);
+        }
+    }
+
+    /// Records a member of the browser API. Returns false if it is something else.
+    fn member(&mut self, names: &[String], span: Span) -> bool {
+        let api = browser_api(names);
+        let found = api.is_some();
+        if let Some(api) = api {
+            self.add(Category::BrowserApi, api, None, span);
+        }
+        found
+    }
+
+    fn namespace(&mut self, name: &str, span: Span) {
+        if known_namespace(name) {
+            self.add(Category::BrowserApi, label(name), None, span);
+        }
+    }
+
+    fn key(&mut self, key: &PropertyKey, span: Span) {
+        match key {
+            PropertyKey::StaticIdentifier(k) => self.namespace(k.name.as_str(), span),
+            PropertyKey::StaticStringLiteral(k) | PropertyKey::StringLiteral(k) => {
+                self.namespace(k.value.as_str().unwrap_or_default(), span)
+            }
+            other => match other.as_expression().and_then(|e| constant(e, 12)) {
+                Some(name) => self.namespace(&name, span),
+                None => self.add(Category::BrowserApi, COMPUTED, None, span),
+            },
+        }
+    }
+
+    /// `const { cookies } = chrome` and the same with default values.
+    fn unpack(&mut self, pattern: &BindingPattern, from: &Expression) {
+        if let BindingPattern::ObjectPattern(pattern) = pattern
+            && is_root(from, CHOICES)
+        {
+            for p in &pattern.properties {
+                self.key(&p.key, p.span);
+            }
+        }
+    }
+
+    fn address(&mut self, url: &Prefix, span: Span) {
+        let lower = url.text.get(..8).unwrap_or(&url.text).to_ascii_lowercase();
+        if ["http://", "https://", "ws://", "wss://"].iter().any(|s| lower.starts_with(s)) {
+            match url.origin() {
+                Some(origin) => self.add(Category::UrlLiteral, "address in text", Some(origin), span),
+                None if !url.whole => self.add(Category::UrlLiteral, "address built while running", None, span),
+                None => {}
+            }
         }
     }
 
@@ -352,6 +498,12 @@ impl<'a> Visit<'a> for Finder {
         self.depth += 1;
         // Long `a + b + c` chains lean left. A loop keeps them from using the stack.
         let mut current = it;
+        if matches!(it, Expression::BinaryExpression(_) | Expression::TemplateLiteral(_))
+            && let Some(prefix) = literal_prefix(it)
+        {
+            self.address(&prefix, it.span());
+            self.addressed.insert(prefix.at);
+        }
         loop {
             match current {
                 Expression::BinaryExpression(b) => {
@@ -382,14 +534,9 @@ impl<'a> Visit<'a> for Finder {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        let mut names = Vec::new();
-        if chain(&it.object, &mut names) {
-            names.push(it.property.name.as_str());
-            while names.len() > 1 && names.first().is_some_and(|n| GLOBALS.contains(n)) {
-                names.remove(0);
-            }
-            if let Some(api) = browser_api(&names) {
-                self.add(Category::BrowserApi, api, None, it.span);
+        if let Some(mut names) = chain(&it.object, CHOICES) {
+            names.push(it.property.name.as_str().to_owned());
+            if self.member(&names, it.span) {
                 return;
             }
         }
@@ -401,37 +548,36 @@ impl<'a> Visit<'a> for Finder {
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
-        let mut names = Vec::new();
-        if let Expression::StringLiteral(s) = it.expression.get_inner_expression()
-            && let Some(last) = s.value.as_str()
-            && chain(&it.object, &mut names)
-        {
-            names.push(last);
-            while names.len() > 1 && names.first().is_some_and(|n| GLOBALS.contains(n)) {
-                names.remove(0);
-            }
-            if let Some(api) = browser_api(&names) {
-                self.add(Category::BrowserApi, api, None, it.span);
-                return;
+        if let Some(mut names) = chain(&it.object, CHOICES) {
+            match computed_name(&it.expression) {
+                Some(last) => {
+                    names.push(last);
+                    if self.member(&names, it.span) {
+                        return;
+                    }
+                }
+                None if is_root(&it.object, CHOICES) => self.add(Category::BrowserApi, COMPUTED, None, it.span),
+                None => {}
             }
         }
         walk::walk_computed_member_expression(self, it);
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let (BindingPattern::ObjectPattern(pattern), Some(init)) = (&it.id, &it.init)
-            && let Some(names) = path_of(init)
-            && matches!(names.as_slice(), ["chrome" | "browser"])
-        {
-            for property in &pattern.properties {
-                if let PropertyKey::StaticIdentifier(key) = &property.key
-                    && known_namespace(key.name.as_str())
-                {
-                    self.add(Category::BrowserApi, label(key.name.as_str()), None, property.span);
-                }
-            }
+        if let Some(init) = &it.init {
+            self.unpack(&it.id, init);
         }
         walk::walk_variable_declarator(self, it);
+    }
+    fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
+        if let Some(init) = &it.initializer {
+            self.unpack(&it.pattern, init);
+        }
+        walk::walk_formal_parameter(self, it);
+    }
+    fn visit_assignment_pattern(&mut self, it: &AssignmentPattern<'a>) {
+        self.unpack(&it.left, &it.right);
+        walk::walk_assignment_pattern(self, it);
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
@@ -446,37 +592,47 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match literal_prefix(&it.source) {
-            Some(url) => self.remote_import(&url, it.span),
-            None => self.add(Category::DynamicExecution, "import() with a computed address", None, it.span),
+            Some(url) if !url.text.trim().is_empty() => self.remote_import(&url, it.span),
+            _ => self.add(Category::DynamicExecution, "import() with a computed address", None, it.span),
         }
         walk::walk_import_expression(self, it);
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        if let Some(url) = it.source.value.as_str() {
-            self.remote_import(url, it.span);
+        if let Some(text) = it.source.value.as_str() {
+            self.remote_import(&Prefix { text: text.to_owned(), whole: true, at: 0 }, it.span);
         }
     }
     fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
-        if let Some(url) = it.source.value.as_str() {
-            self.remote_import(url, it.span);
+        if let Some(text) = it.source.value.as_str() {
+            self.remote_import(&Prefix { text: text.to_owned(), whole: true, at: 0 }, it.span);
         }
     }
     fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
-        if let Some(url) = it.source.value.as_str() {
-            self.remote_import(url, it.span);
+        if let Some(text) = it.source.value.as_str() {
+            self.remote_import(&Prefix { text: text.to_owned(), whole: true, at: 0 }, it.span);
         }
     }
 
     fn visit_assignment_expression(&mut self, it: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::ObjectAssignmentTarget(target) = &it.left
+            && is_root(&it.right, CHOICES)
+        {
+            for p in &target.properties {
+                match p {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(i) => self.namespace(i.binding.name.as_str(), i.span),
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => self.key(&p.name, p.span),
+                }
+            }
+        }
         if let AssignmentTarget::StaticMemberExpression(m) = &it.left
             && m.property.name == "src"
             && let Some(url) = literal_prefix(&it.right)
-            && is_remote(&url)
+            && is_remote(&url.text)
         {
-            let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+            let path = url.text.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
             if path.ends_with(".js") || path.ends_with(".mjs") {
-                self.add(Category::RemoteCode, "script address set to a remote file", origin_of(&url), it.span);
+                self.add(Category::RemoteCode, "script address set to a remote file", url.origin(), it.span);
             }
         }
         walk::walk_assignment_expression(self, it);
@@ -491,11 +647,8 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
         let Some(value) = it.value.as_str() else { return };
-        let lower = value.get(..8).unwrap_or(value).to_ascii_lowercase();
-        if (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("wss://") || lower.starts_with("ws://"))
-            && let Some(origin) = origin_of(value)
-        {
-            self.add(Category::UrlLiteral, "address in text", Some(origin), it.span);
+        if !self.addressed.contains(&it.span.start) {
+            self.address(&Prefix { text: value.to_owned(), whole: true, at: it.span.start }, it.span);
         }
         if value.len() >= ENCODED_STRING_BYTES && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b)) {
             self.encoded.get_or_insert(it.span.start);

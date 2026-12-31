@@ -7,6 +7,7 @@ use crate::evidence::EngineError;
 use crate::inventory::{Change, ChangeKind, Extension};
 use crate::patterns::{HostScope, ScopeBreadth};
 use crate::permissions::Severity;
+use crate::text::units;
 
 pub const SCHEMA: &str = "browserguard.policy/1";
 const MAX_RULES: usize = 50;
@@ -41,6 +42,9 @@ pub struct Exception {
     pub extension_id: String,
     pub rule_id: String,
     pub reason: String,
+    /// The evidence that the person saw. Without it, the exception covers all later evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +68,8 @@ pub enum Outcome {
     NotApplicable,
     Pass,
     Unknown,
-    Mismatch(String),
+    /// A sentence, and the exact values behind it.
+    Mismatch(String, Vec<String>),
 }
 
 fn invalid(message: impl Into<String>) -> EngineError {
@@ -90,8 +95,8 @@ impl Policy {
         if !identifier(&self.id) || !self.rules.iter().all(|r| identifier(&r.id)) {
             return Err(invalid("Identifiers may use letters, digits, \"-\", \"_\" and \".\", up to 64 characters."));
         }
-        if self.name.trim().is_empty() || self.name.len() > MAX_TEXT || self.description.len() > MAX_TEXT {
-            return Err(invalid("The policy needs a name, and texts may have up to 500 bytes."));
+        if self.name.trim().is_empty() || units(&self.name) > MAX_TEXT || units(&self.description) > MAX_TEXT {
+            return Err(invalid("The policy needs a name, and texts may have up to 500 characters."));
         }
         if self.rules.is_empty() || self.rules.len() > MAX_RULES || self.exceptions.len() > MAX_VALUES {
             return Err(invalid(format!("A policy needs between 1 and {MAX_RULES} rules.")));
@@ -104,8 +109,8 @@ impl Policy {
             if !ids.contains(e.rule_id.as_str()) {
                 return Err(invalid("An exception names a rule that does not exist."));
             }
-            if e.reason.trim().is_empty() || e.reason.len() > MAX_TEXT {
-                return Err(invalid("Each exception needs a reason of up to 500 bytes."));
+            if e.reason.trim().is_empty() || units(&e.reason) > MAX_TEXT {
+                return Err(invalid("Each exception needs a reason of up to 500 characters."));
             }
         }
         for rule in &self.rules {
@@ -118,7 +123,7 @@ impl Policy {
                 Condition::Change { kinds } if kinds.is_empty() => return Err(invalid("A change rule needs at least one kind of change.")),
                 Condition::Change { .. } => continue,
             };
-            if values.len() > MAX_VALUES || values.iter().any(|s| s.len() > 256) {
+            if values.len() > MAX_VALUES || values.iter().any(|s| units(s) > 256) {
                 return Err(invalid("A rule has too many values, or a value is too long."));
             }
         }
@@ -126,8 +131,11 @@ impl Policy {
     }
 
     #[must_use]
-    pub fn exception(&self, rule: &str, extension: &str) -> Option<&str> {
-        self.exceptions.iter().find(|e| e.rule_id == rule && e.extension_id == extension).map(|e| e.reason.as_str())
+    pub fn exception(&self, rule: &str, extension: &str, fingerprint: &str) -> Option<&str> {
+        self.exceptions
+            .iter()
+            .find(|e| e.rule_id == rule && e.extension_id == extension && e.fingerprint.as_deref().is_none_or(|f| f == fingerprint))
+            .map(|e| e.reason.as_str())
     }
 }
 
@@ -140,45 +148,56 @@ impl Condition {
         }
         match self {
             Self::NotApproved { approved_ids } if approved_ids.contains(&e.id) => Outcome::Pass,
-            Self::NotApproved { .. } => Outcome::Mismatch("Its identifier is not on the approved list.".into()),
+            Self::NotApproved { .. } => Outcome::Mismatch("Its identifier is not on the approved list.".into(), Vec::new()),
             Self::PermissionDenied { permissions } => {
                 let Some(reported) = &e.permissions else { return Outcome::Unknown };
-                let hit: Vec<&str> = reported.iter().filter(|p| permissions.contains(p)).map(String::as_str).collect();
+                let hit: Vec<String> = reported.iter().filter(|p| permissions.contains(p)).cloned().collect();
                 if hit.is_empty() {
                     Outcome::Pass
                 } else {
-                    Outcome::Mismatch(format!("It reports permissions that the policy denies: {}.", hit.join(", ")))
+                    Outcome::Mismatch(format!("It reports permissions that the policy denies: {}.", hit.join(", ")), hit)
                 }
             }
             Self::PermissionNotExpected { extension_id, .. } if *extension_id != e.id => Outcome::NotApplicable,
             Self::PermissionNotExpected { allowed_permissions, .. } => {
                 let Some(reported) = &e.permissions else { return Outcome::Unknown };
-                let extra: Vec<&str> = reported.iter().filter(|p| !allowed_permissions.contains(p)).map(String::as_str).collect();
+                let extra: Vec<String> = reported.iter().filter(|p| !allowed_permissions.contains(p)).cloned().collect();
                 if extra.is_empty() {
                     Outcome::Pass
                 } else {
-                    Outcome::Mismatch(format!("It reports permissions that the policy does not expect: {}.", extra.join(", ")))
+                    Outcome::Mismatch(format!("It reports permissions that the policy does not expect: {}.", extra.join(", ")), extra)
                 }
             }
             Self::HostScopeExceeds { max_breadth } => {
                 let Some(hosts) = &e.host_permissions else { return Outcome::Unknown };
-                let wide: Vec<String> =
-                    hosts.iter().map(|h| HostScope::parse(h)).filter(|h| h.breadth > *max_breadth).map(|h| h.pattern).take(10).collect();
-                if wide.is_empty() {
-                    Outcome::Pass
+                let scopes: Vec<HostScope> = hosts.iter().map(|h| HostScope::parse(h)).collect();
+                let wide: Vec<String> = scopes.iter().filter(|h| h.breadth > *max_breadth).map(|h| h.pattern.clone()).collect();
+                if !wide.is_empty() {
+                    let shown = wide.iter().take(10).map(String::as_str).collect::<Vec<_>>().join(", ");
+                    Outcome::Mismatch(format!("It reports wider site access than the policy allows: {shown}."), wide)
+                } else if scopes.iter().any(|h| h.breadth == ScopeBreadth::Unrecognized) {
+                    Outcome::Unknown
                 } else {
-                    Outcome::Mismatch(format!("It reports wider site access than the policy allows: {}.", wide.join(", ")))
+                    Outcome::Pass
                 }
             }
             Self::InstallType { install_types } => match &e.install_type {
                 None => Outcome::Unknown,
-                Some(t) if install_types.contains(t) => Outcome::Mismatch(format!("Its reported installation type is \"{t}\".")),
+                Some(t) if install_types.contains(t) => {
+                    Outcome::Mismatch(format!("Its reported installation type is \"{t}\"."), vec![t.clone()])
+                }
                 Some(_) => Outcome::Pass,
             },
-            Self::Change { kinds } => match changes.iter().find(|c| c.extension_id == e.id && kinds.contains(&c.kind)) {
-                Some(c) => Outcome::Mismatch(c.statement.clone()),
-                None => Outcome::Pass,
-            },
+            Self::Change { .. } => self.changed(&e.id, changes).unwrap_or(Outcome::Pass),
         }
+    }
+
+    /// The recorded changes of one item that this condition names. The item may be gone.
+    #[must_use]
+    pub fn changed(&self, id: &str, changes: &[Change]) -> Option<Outcome> {
+        let Self::Change { kinds } = self else { return None };
+        let hits: Vec<&Change> = changes.iter().filter(|c| c.extension_id == id && kinds.contains(&c.kind)).collect();
+        let facts = hits.iter().map(|c| format!("{:?}@{}", c.kind, c.at.unwrap_or_default())).collect();
+        hits.first().map(|c| Outcome::Mismatch(c.statement.clone(), facts))
     }
 }

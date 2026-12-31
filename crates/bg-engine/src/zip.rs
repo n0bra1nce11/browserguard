@@ -174,7 +174,7 @@ fn read_directory(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>, EngineErr
     if bytes.len() > limits.max_input_bytes {
         return Err(EngineError::new("input_too_large", format!("The file is larger than the {} byte limit.", limits.max_input_bytes)));
     }
-    let end = find_end(bytes).ok_or_else(|| EngineError::new("not_an_archive", "This file is not a ZIP-based package."))?;
+    let end = find_end(bytes)?;
     let field16 = |o: usize| u16_at(bytes, end + o).ok_or_else(damaged);
     let field32 = |o: usize| u32_at(bytes, end + o).ok_or_else(damaged);
     let (disk, directory_disk, on_disk, total) = (field16(4)?, field16(6)?, field16(8)?, field16(10)?);
@@ -192,7 +192,8 @@ fn read_directory(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>, EngineErr
         ));
     }
     let start = start as usize;
-    if start.checked_add(size as usize).is_none_or(|e| e > end) {
+    // Some programs move every offset by such a gap and then read other files.
+    if start.checked_add(size as usize) != Some(end) {
         return Err(damaged());
     }
 
@@ -210,18 +211,32 @@ fn read_directory(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>, EngineErr
         entries.push(entry);
         at = next;
     }
+    if at != end {
+        return Err(damaged());
+    }
     mark_duplicates(&mut entries);
     mark_overlaps(&mut entries, spans);
     Ok(entries)
 }
 
-fn find_end(bytes: &[u8]) -> Option<usize> {
-    let last = bytes.len().checked_sub(END_SIZE)?;
+/// Finds the one end record that every program agrees on, or refuses the file.
+fn find_end(bytes: &[u8]) -> Result<usize, EngineError> {
+    let missing = || EngineError::new("not_an_archive", "This file is not a ZIP-based package.");
+    let last = bytes.len().checked_sub(END_SIZE).ok_or_else(missing)?;
     let first = last.saturating_sub(usize::from(u16::MAX));
-    (first..=last).rev().find(|at| {
-        bytes.get(*at..*at + 4) == Some(&END_SIGNATURE)
-            && u16_at(bytes, at + 20).is_some_and(|comment| at + END_SIZE + usize::from(comment) == bytes.len())
-    })
+    let starts = |at: &usize, signature: &[u8; 4]| bytes.get(*at..*at + 4) == Some(signature);
+    let end = (first..=last).rev().find(|at| starts(at, &END_SIGNATURE)).ok_or_else(missing)?;
+    let comment = usize::from(u16_at(bytes, end + 20).ok_or_else(damaged)?);
+    if end + END_SIZE + comment != bytes.len() {
+        return Err(EngineError::new(
+            "archive_ambiguous",
+            "The end of the archive can be read in more than one way, so the file was refused.",
+        ));
+    }
+    if (first.saturating_sub(20)..end).any(|at| starts(&at, b"PK\x06\x07")) {
+        return Err(EngineError::new("zip64_unsupported", "ZIP64 archives are not supported."));
+    }
+    Ok(end)
 }
 
 type Record = (Entry, usize, Option<(usize, usize)>);

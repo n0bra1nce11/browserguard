@@ -12,6 +12,8 @@ enum Previous {
     Operand,
     /// `;` or a statement separator.
     Boundary,
+    /// A block has just ended. A `/` here starts a regular expression.
+    Block,
 }
 
 struct Level {
@@ -20,6 +22,10 @@ struct Level {
     template: bool,
     /// `if (…)`, `for (…)`: the closing bracket does not end an operand.
     control: bool,
+    /// The brackets hold statements.
+    block: bool,
+    /// A function or class statement has started and its body follows.
+    declaration: bool,
 }
 
 const NESTING_WORDS: [&str; 14] =
@@ -37,10 +43,11 @@ pub fn within(source: &str, limit: usize) -> bool {
     Scanner {
         b: source.as_bytes(),
         at: 0,
-        levels: vec![Level { chain: 0, template: false, control: false }],
+        levels: vec![Level { chain: 0, template: false, control: false, block: true, declaration: false }],
         total: 0,
         previous: Previous::Boundary,
         control_next: false,
+        block_next: false,
     }
     .run(limit)
 }
@@ -52,6 +59,7 @@ struct Scanner<'a> {
     total: usize,
     previous: Previous,
     control_next: bool,
+    block_next: bool,
 }
 
 impl Scanner<'_> {
@@ -76,10 +84,13 @@ impl Scanner<'_> {
             self.reset();
         }
     }
-    fn open(&mut self, template: bool) {
-        self.levels.push(Level { chain: 0, template, control: std::mem::take(&mut self.control_next) });
+    fn open(&mut self, template: bool, brace: bool) {
+        let declared = brace && self.levels.last_mut().is_some_and(|l| std::mem::take(&mut l.declaration));
+        let block = std::mem::take(&mut self.block_next) || declared || matches!(self.previous, Previous::Boundary | Previous::Block);
+        let block = brace && block;
+        self.levels.push(Level { chain: 0, template, control: std::mem::take(&mut self.control_next), block, declaration: false });
         self.total += 1;
-        self.previous = Previous::Open;
+        self.previous = if block { Previous::Boundary } else { Previous::Open };
     }
     fn close(&mut self) -> bool {
         if self.levels.len() < 2 {
@@ -88,7 +99,14 @@ impl Scanner<'_> {
         }
         let Some(level) = self.levels.pop() else { return false };
         self.total -= level.chain + 1;
-        self.previous = if level.control { Previous::Open } else { Previous::Operand };
+        self.block_next = level.control;
+        self.previous = if level.control {
+            Previous::Open
+        } else if level.block {
+            Previous::Block
+        } else {
+            Previous::Operand
+        };
         level.template
     }
 
@@ -98,9 +116,12 @@ impl Scanner<'_> {
                 return false;
             }
             let c = self.peek(0);
+            if !matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'/') {
+                self.block_next = false;
+            }
             match c {
                 b' ' | b'\t' | b'\r' | b'\n' => self.at += 1,
-                b'/' if self.peek(1) == b'/' => self.skip_until(b"\n"),
+                b'/' if self.peek(1) == b'/' => self.line_comment(),
                 b'/' if self.peek(1) == b'*' => {
                     self.at += 2;
                     self.skip_until(b"*/");
@@ -124,7 +145,7 @@ impl Scanner<'_> {
                     if self.previous == Previous::Boundary {
                         self.reset();
                     }
-                    self.open(false);
+                    self.open(false, c == b'{');
                 }
                 b')' | b']' | b'}' => {
                     self.at += 1;
@@ -164,6 +185,13 @@ impl Scanner<'_> {
             self.previous = Previous::Open;
             return;
         }
+        let statement = matches!(self.previous, Previous::Boundary | Previous::Block);
+        if statement
+            && matches!(word, "function" | "class")
+            && let Some(level) = self.levels.last_mut()
+        {
+            level.declaration = true;
+        }
         // `else` and `extends` continue the construct before them.
         if !matches!(word, "else" | "extends" | "in" | "of" | "instanceof") {
             self.begin();
@@ -177,6 +205,7 @@ impl Scanner<'_> {
         } else {
             self.previous = Previous::Operand;
         }
+        self.block_next = matches!(word, "else" | "do" | "try" | "finally");
     }
 
     fn operator(&mut self, c: u8) {
@@ -216,6 +245,18 @@ impl Scanner<'_> {
         }
     }
 
+    /// Four characters end a line in JavaScript.
+    fn line_comment(&mut self) {
+        while self.at < self.b.len() {
+            let ends =
+                matches!(self.peek(0), b'\n' | b'\r') || matches!((self.peek(0), self.peek(1), self.peek(2)), (0xe2, 0x80, 0xa8 | 0xa9));
+            self.at += 1;
+            if ends {
+                self.at += if self.peek(0) & 0xc0 == 0x80 { 2 } else { 0 };
+                return;
+            }
+        }
+    }
     fn skip_until(&mut self, end: &[u8]) {
         while self.at < self.b.len() {
             if self.b.get(self.at..self.at + end.len()) == Some(end) {
@@ -229,8 +270,9 @@ impl Scanner<'_> {
         self.at += 1;
         while self.at < self.b.len() {
             match self.peek(0) {
+                b'\\' if self.peek(1) == b'\r' && self.peek(2) == b'\n' => self.at += 3,
                 b'\\' => self.at += 2,
-                b'\n' => return,
+                b'\n' | b'\r' => return,
                 c => {
                     self.at += 1;
                     if c == quote {
@@ -246,7 +288,7 @@ impl Scanner<'_> {
         while self.at < self.b.len() {
             match self.peek(0) {
                 b'\\' => self.at += 2,
-                b'\n' => return,
+                b'\n' | b'\r' => return,
                 c => {
                     self.at += 1;
                     match c {
@@ -270,7 +312,7 @@ impl Scanner<'_> {
                 }
                 (b'$', b'{') => {
                     self.at += 2;
-                    self.open(true);
+                    self.open(true, false);
                     return;
                 }
                 _ => self.at += 1,
@@ -300,5 +342,13 @@ mod tests {
     fn statement_chains_are_counted_through_blocks_and_separators() {
         assert!(!within(&"if(a){}else ".repeat(3000), 32));
         assert!(!within(&"if(a);else ".repeat(3000), 32));
+    }
+    #[test]
+    fn the_nesting_guard_sees_deep_code_behind_unusual_line_ends() {
+        let deep = "(".repeat(3000);
+        for start in ["//\r", "//\u{2028}", "//\u{2029}", "{}/\"/;", "function f(){}/\"/;", "if(a){}/\"/;", "`${{}}`;{}/`/;", "'\\\r\n';"] {
+            assert!(!super::within(&format!("{start}{deep}"), 256), "{start:?}");
+        }
+        assert!(super::within("a={}/2;b=(c)/3/d;'x\\\r\ny';{}/\"/.test(z)", 256));
     }
 }

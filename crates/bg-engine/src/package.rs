@@ -135,8 +135,16 @@ pub struct PackageSession {
     base: String,
     manifest_index: Option<usize>,
     references_left: usize,
+    /// Different remote script hosts that may still be listed.
+    origins_left: usize,
+    /// Files that a page or the manifest loads as scripts, in lower case.
+    script_names: HashSet<String>,
+    /// The file with the default texts, in lower case, while the name still needs it.
+    texts: Option<String>,
     report: PackageReport,
 }
+
+const MAX_REMOTE_HOSTS: usize = 1000;
 
 fn hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
@@ -307,7 +315,19 @@ impl PackageSession {
             complete: false,
             limitations,
         };
-        Ok(Self { archive, references_left: limits.max_references, options, queue, position: 0, base, manifest_index, report })
+        Ok(Self {
+            origins_left: MAX_REMOTE_HOSTS,
+            script_names: HashSet::new(),
+            texts: None,
+            archive,
+            references_left: limits.max_references,
+            options,
+            queue,
+            position: 0,
+            base,
+            manifest_index,
+            report,
+        })
     }
 
     #[must_use]
@@ -351,13 +371,36 @@ impl PackageSession {
                 .map_err(|_| "The manifest is not UTF-8 text.".to_owned())
                 .and_then(|t| manifest::analyze(t, &limits).map_err(|e| e.message))
             {
-                Ok(m) => self.report.manifest = Some(m),
+                Ok(m) => {
+                    let files = m
+                        .content_scripts
+                        .iter()
+                        .flat_map(|c| &c.scripts)
+                        .chain(m.background.iter().flat_map(|b| &b.files))
+                        .filter(|f| by_extension(f) != "html");
+                    self.script_names.extend(files.map(|f| html::resolve(&self.base, &name, f)));
+                    if m.name.iter().chain(&m.description).any(|t| t.starts_with("__MSG_")) {
+                        let locale = manifest::default_locale(&data).unwrap_or_default();
+                        self.texts = Some(format!("{}_locales/{locale}/messages.json", self.base).to_lowercase());
+                    }
+                    self.report.manifest = Some(m);
+                }
                 Err(message) => {
                     entry.status = EntryStatus::HashedOnly;
                     self.report.limitations.push(Limitation::new("manifest_unreadable", message));
                 }
             }
             return;
+        }
+        let path = name.to_lowercase();
+        if self.texts.as_ref() == Some(&path)
+            && let Some(m) = &mut self.report.manifest
+        {
+            manifest::apply_texts(m, &data, &limits);
+            self.texts = None;
+        }
+        if self.script_names.contains(&path) && !matches!(entry.file_type, "html" | "svg" | "webassembly") {
+            entry.file_type = "javascript";
         }
         match entry.file_type {
             "javascript" if self.options.skip_scripts || data.len() > limits.max_source_bytes => entry.status = EntryStatus::HashedOnly,
@@ -377,16 +420,82 @@ impl PackageSession {
                     limitations: r.limitations,
                 });
             }
-            "html" if data.len() <= limits.max_source_bytes => self.report.html.push(html::scan(&name, &data)),
-            "html" => entry.status = EntryStatus::HashedOnly,
+            "html" | "svg" if data.len() <= limits.max_source_bytes => self.page(index, name, &data),
+            "html" | "svg" => entry.status = EntryStatus::HashedOnly,
             _ => {}
         }
+    }
+
+    /// Reads a page, its script addresses and the code inside it.
+    fn page(&mut self, index: usize, name: String, data: &[u8]) {
+        let mut page = html::scan(&name, data);
+        if self.report.entries.get(index).is_some_and(|e| e.file_type == "svg")
+            && page.report.remote_scripts.is_empty()
+            && page.local.is_empty()
+            && page.inline.is_empty()
+        {
+            return;
+        }
+        self.script_names.extend(page.local.iter().map(|l| html::resolve(&self.base, &name, l)));
+        let hosts = &mut page.report.remote_scripts;
+        let mut partial = page.cut || hosts.len() > self.origins_left;
+        hosts.truncate(self.origins_left);
+        self.origins_left -= hosts.len();
+        self.report.html.push(page.report);
+        if !page.inline.is_empty() {
+            if self.options.skip_scripts {
+                partial = true;
+            } else {
+                let script = self.inline(name, &page.inline);
+                partial |= !script.parsed || !script.limitations.is_empty();
+                self.report.scripts.push(script);
+            }
+        }
+        if partial && let Some(entry) = self.report.entries.get_mut(index) {
+            entry.status = EntryStatus::HashedOnly;
+        }
+    }
+
+    fn inline(&mut self, file: String, pieces: &[html::Inline]) -> ScriptReport {
+        let mut out = ScriptReport { file, parsed: true, minified: false, references: Vec::new(), limitations: Vec::new() };
+        for piece in pieces {
+            let mut limits = self.options.limits;
+            limits.max_references_per_file = limits.max_references_per_file.min(self.references_left).saturating_sub(out.references.len());
+            let r = js::analyze(&piece.code, &limits);
+            out.parsed &= r.parsed;
+            out.minified |= r.minified;
+            for l in r.limitations {
+                if !out.limitations.contains(&l) && out.limitations.len() < 10 {
+                    out.limitations.push(l);
+                }
+            }
+            for mut n in r.references {
+                n.line = n.line.saturating_add(piece.line.saturating_sub(1));
+                match out.references.iter_mut().find(|k| (k.category, &k.name, &k.origin) == (n.category, &n.name, &n.origin)) {
+                    Some(k) => k.count = k.count.saturating_add(n.count),
+                    None => out.references.push(n),
+                }
+            }
+        }
+        self.references_left = self.references_left.saturating_sub(out.references.len());
+        out
     }
 
     /// Closes the session and states everything that was not covered.
     #[must_use]
     pub fn finish(mut self) -> PackageReport {
         let r = &mut self.report;
+        if self.texts.is_some() {
+            r.limitations
+                .push(Limitation::new("name_not_resolved", "The name is a reference to a text file that was not found or not read."));
+        }
+        // A page can load any file as a script, even another page.
+        let read: HashSet<&str> = r.scripts.iter().map(|s| s.file.as_str()).collect();
+        for e in &mut r.entries {
+            if e.status == EntryStatus::Analyzed && self.script_names.contains(&e.name.to_lowercase()) && !read.contains(e.name.as_str()) {
+                e.status = EntryStatus::HashedOnly;
+            }
+        }
         let count = |s: EntryStatus| r.entries.iter().filter(|e| e.status == s).count();
         let notes = [
             (
@@ -425,7 +534,8 @@ impl PackageSession {
                 .collect();
         }
         let covered = |s: EntryStatus| matches!(s, EntryStatus::Directory | EntryStatus::Analyzed);
-        r.complete = r.manifest.is_some() && r.entries.iter().all(|e| covered(e.status) && e.file_type != "archive");
+        r.complete = r.manifest.as_ref().is_some_and(|m| !m.limitations.iter().any(crate::rules::partial))
+            && r.entries.iter().all(|e| covered(e.status) && e.file_type != "archive");
         r.scripts.sort_by(|a, b| a.file.cmp(&b.file));
         r.html.sort_by(|a, b| a.file.cmp(&b.file));
         self.report

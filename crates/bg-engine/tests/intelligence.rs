@@ -137,7 +137,7 @@ fn policies_report_mismatch_pass_and_unknown() {
         json!([]),
         json!([deny]),
     );
-    assert_eq!(a["policyResults"][0], json!({"policyId": "p1", "ruleId": "r1", "mismatches": 1, "passes": 1, "unknown": 1}));
+    assert_eq!(a["policyResults"][0], json!({"policyId": "p1", "ruleId": "r1", "mismatches": 1, "excepted": 0, "passes": 1, "unknown": 1}));
     let f = a["findings"].as_array().unwrap().iter().find(|f| f["ruleId"] == "POLICY").unwrap();
     assert_eq!(f["nature"], "policy_mismatch");
 }

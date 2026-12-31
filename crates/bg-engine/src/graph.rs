@@ -193,7 +193,7 @@ impl Builder {
                     true,
                     format!("{} is named at line {}. The code was not run.", r.name, r.line),
                 );
-                if let Some(ns) = r.name.split('.').next().filter(|ns| lookup(ns).is_some()) {
+                if let Some(ns) = crate::rules::needed_permission(&r.name) {
                     let to = self.permission(ns);
                     self.edge(&api, &to, "needs", Derived, RuleEngine, false, format!("This function belongs to the \"{ns}\" permission."));
                 }
@@ -254,7 +254,10 @@ fn select(b: &Builder, bounds: &Bounds) -> (BTreeSet<String>, bool) {
     let mut near: HashMap<&str, Vec<&str>> = HashMap::new();
     for e in &b.edges {
         near.entry(&e.from).or_default().push(&e.to);
-        near.entry(&e.to).or_default().push(&e.from);
+        // Backwards, a permission or site leads to everything else that has it.
+        if bounds.root.is_none_or(|r| !r.starts_with("extension:") && !r.starts_with("package:")) {
+            near.entry(&e.to).or_default().push(&e.from);
+        }
     }
     let mut kept = BTreeSet::new();
     let mut queue: VecDeque<(&str, usize)> = match bounds.root {

@@ -79,6 +79,9 @@ pub struct Change {
     pub source: EvidenceSource,
     pub confidence: Confidence,
     pub statement: String,
+    /// When a stored change was noticed. A fresh comparison leaves it empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -106,12 +109,19 @@ pub fn name_delta(before: &[String], after: &[String]) -> Delta {
 #[must_use]
 pub fn host_delta(before: &[String], after: &[String]) -> Delta {
     let scopes = |v: &[String]| v.iter().map(|s| HostScope::parse(s)).collect::<Vec<_>>();
+    // The http and https forms of a pattern together equal its "*" form.
+    let joined = |v: &[String]| {
+        let all: BTreeSet<&str> = v.iter().map(String::as_str).collect();
+        let both = v.iter().filter_map(|s| s.strip_prefix("http://")).filter(|rest| all.contains(format!("https://{rest}").as_str()));
+        both.map(|rest| HostScope::parse(&format!("*://{rest}"))).collect::<Vec<_>>()
+    };
     let (b, a) = (scopes(before), scopes(after));
+    let (wide_b, wide_a) = ([scopes(before), joined(before)].concat(), [scopes(after), joined(after)].concat());
     let beyond = |from: &[HostScope], than: &[HostScope]| {
         let set: BTreeSet<String> = from.iter().filter(|x| !than.iter().any(|y| covers(y, x))).map(|x| x.pattern.clone()).collect();
         set.into_iter().collect()
     };
-    Delta { added: beyond(&a, &b), removed: beyond(&b, &a) }
+    Delta { added: beyond(&a, &wide_b), removed: beyond(&b, &wide_a) }
 }
 
 fn change(kind: ChangeKind, e: &Extension, statement: String) -> Change {
@@ -128,6 +138,7 @@ fn change(kind: ChangeKind, e: &Extension, statement: String) -> Change {
         source: EvidenceSource::BrowserApi,
         confidence: Confidence::High,
         statement,
+        at: None,
     }
 }
 

@@ -11,6 +11,18 @@ pub enum Severity {
     High,
 }
 
+impl Severity {
+    /// One step less urgent.
+    #[must_use]
+    pub fn lowered(self) -> Self {
+        match self {
+            Self::High => Self::Medium,
+            Self::Medium => Self::Low,
+            Self::Low | Self::Info => Self::Info,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
@@ -144,8 +156,9 @@ pub fn lookup(name: &str) -> Option<&'static PermissionInfo> {
 }
 
 /// Permissions that act on page content or traffic and matter most with wide host access.
-pub const PAGE_POWER: [&str; 10] = [
+pub const PAGE_POWER: [&str; 11] = [
     "cookies",
+    "declarativeNetRequest",
     "declarativeNetRequestWithHostAccess",
     "pageCapture",
     "scripting",

@@ -12,7 +12,7 @@ use crate::package::PackageReport;
 use crate::patterns::HostScope;
 use crate::permissions::lookup;
 use crate::policy::Policy;
-use crate::rules;
+use crate::rules::{self, PolicyProblem};
 use crate::text::label;
 
 /// Largest request accepted by [`handle`].
@@ -25,7 +25,7 @@ enum Request {
     Info {},
     AnalyzeManifest { file_name: String, text: String },
     DiffInventories { before: Vec<Extension>, after: Vec<Extension>, before_at: u64 },
-    Assess { extensions: Vec<Extension>, changes: Vec<Change>, policies: Vec<Policy> },
+    Assess { extensions: Vec<Extension>, changes: Vec<Change>, policies: Vec<Value> },
     ValidatePolicy { text: String },
     ComparePackages { before: Box<Package>, after: Box<Package> },
     BuildGraph { extensions: Vec<Extension>, packages: Vec<Package>, root: Option<String>, depth: usize, max_nodes: usize },
@@ -60,8 +60,20 @@ pub fn handle(request: &str) -> Result<Value, EngineError> {
         }
         Request::Assess { extensions, changes, policies } => {
             bounded(&[extensions.len(), changes.len(), policies.len()])?;
-            policies.iter().try_for_each(Policy::check)?;
-            value(rules::assess(&extensions, &changes, &policies))
+            // One damaged policy must not hide all other findings.
+            let (mut usable, mut problems) = (Vec::new(), Vec::new());
+            for raw in policies {
+                match Policy::parse(&raw.to_string()) {
+                    Ok(p) => usable.push(p),
+                    Err(e) => problems.push(PolicyProblem {
+                        policy_id: label(raw.get("id").and_then(Value::as_str).unwrap_or_default()),
+                        message: e.message,
+                    }),
+                }
+            }
+            let mut result = rules::assess(&extensions, &changes, &usable);
+            result.policy_problems = problems;
+            value(result)
         }
         Request::ValidatePolicy { text } => value(Policy::parse(&text)?),
         Request::ComparePackages { before, after } => value(imported::compare(&before, &after)),

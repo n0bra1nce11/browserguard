@@ -5,7 +5,8 @@ use serde_json::{Map, Value};
 use crate::evidence::{EngineError, Evidence, EvidenceKind, EvidenceSource, Limitation};
 use crate::json::{JsonIssue, parse_document};
 use crate::limits::Limits;
-use crate::patterns::HostScope;
+use crate::patterns::{HostScope, ScopeBreadth};
+use crate::permissions::lookup;
 use crate::text::{clean, label, origin_only};
 
 const MAX_ITEMS: usize = 1000;
@@ -174,13 +175,17 @@ impl Reader<'_> {
             self.unexpected(key);
             return Vec::new();
         };
-        if items.len() > MAX_ITEMS {
-            self.limitations
-                .push(Limitation::new("list_truncated", format!("Only the first {MAX_ITEMS} values of \"{}\" were read.", label(key))));
+        if items.len() > MAX_ITEMS - 100 {
+            self.limitations.push(Limitation::new(
+                "list_truncated",
+                format!("Only the first {} values of \"{}\" and the important ones after them were read.", MAX_ITEMS - 100, label(key)),
+            ));
         }
         let mut out = Vec::new();
         let mut skipped = false;
-        for item in items.iter().take(MAX_ITEMS) {
+        // Wide patterns and known permissions stay, even at the end of a very long list.
+        let wide = |v: &&Value| v.as_str().is_some_and(|s| HostScope::parse(s).breadth >= ScopeBreadth::Files || lookup(s).is_some());
+        for item in items.iter().take(MAX_ITEMS - 100).chain(items.iter().skip(MAX_ITEMS - 100).filter(wide)).take(MAX_ITEMS) {
             match item {
                 Value::String(s) => out.push(clean(s, self.limits.max_name_bytes)),
                 _ => skipped = true,
@@ -247,7 +252,25 @@ pub fn analyze(text: &str, limits: &Limits) -> Result<ManifestReport, EngineErro
 
     let (required, mut required_hosts) = split_hosts(r.strings(map, "permissions"));
     let (optional, mut optional_hosts) = split_hosts(r.strings(map, "optional_permissions"));
-    required_hosts.extend(r.scopes(map, "host_permissions"));
+    let separate = r.scopes(map, "host_permissions");
+    // Browsers take site access from one place only. Which one depends on the manifest version.
+    let ignored = match manifest_version {
+        Some(3) => std::mem::replace(&mut required_hosts, separate),
+        Some(2) => separate,
+        _ => {
+            required_hosts.extend(separate);
+            Vec::new()
+        }
+    };
+    if !ignored.is_empty() {
+        r.limitations.push(Limitation::new(
+            "ignored_hosts",
+            format!(
+                "{} site pattern(s) are under a key that this manifest version does not use for site access. They grant nothing.",
+                ignored.len()
+            ),
+        ));
+    }
     optional_hosts.extend(r.scopes(map, "optional_host_permissions"));
     let hosts = Split { required: unique_scopes(required_hosts), optional: unique_scopes(optional_hosts) };
 
@@ -303,7 +326,7 @@ pub fn analyze(text: &str, limits: &Limits) -> Result<ManifestReport, EngineErro
         resource_references,
         unsupported_keys,
         evidence,
-        limitations: r.limitations,
+        limitations: r.limitations.into_iter().take(200).collect(),
     })
 }
 
@@ -328,8 +351,42 @@ fn objects<'v>(r: &mut Reader, map: &'v Map<String, Value>, key: &str) -> Vec<&'
     }
 }
 
+/// The folder name of the default texts.
+#[must_use]
+pub fn default_locale(data: &[u8]) -> Option<String> {
+    let value = parse_document(std::str::from_utf8(data).ok()?, &Limits::default()).ok()?.value;
+    value.get("default_locale")?.as_str().map(|s| clean(s, 32))
+}
+
+/// Replaces `__MSG_name__` in the displayed name and description.
+pub fn apply_texts(m: &mut ManifestReport, data: &[u8], limits: &Limits) {
+    let Some(document) = std::str::from_utf8(data).ok().and_then(|t| parse_document(t, limits).ok()) else { return };
+    let Value::Object(texts) = document.value else { return };
+    let resolve = |field: &mut Option<String>, max: usize| {
+        let Some(key) = field.as_deref().and_then(|t| t.strip_prefix("__MSG_")).and_then(|t| t.strip_suffix("__")) else { return };
+        let found = texts.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v.get("message")).and_then(Value::as_str);
+        if let Some(text) = found {
+            *field = Some(clean(text, max));
+        }
+    };
+    resolve(&mut m.name, 256);
+    resolve(&mut m.description, 500);
+}
+
 fn content_scripts(r: &mut Reader, map: &Map<String, Value>) -> Vec<ContentScript> {
     objects(r, map, "content_scripts")
+        .into_iter()
+        .inspect(|c| {
+            for key in ["include_globs", "exclude_globs"] {
+                if c.contains_key(key) {
+                    r.limitations.push(Limitation::new(
+                        "globs_not_interpreted",
+                        format!("\"{key}\" narrows a content script and was not interpreted."),
+                    ));
+                }
+            }
+        })
+        .collect::<Vec<_>>()
         .into_iter()
         .map(|c| ContentScript {
             matches: r.scopes(c, "matches"),
@@ -354,10 +411,15 @@ fn background(r: &mut Reader, map: &Map<String, Value>, manifest_version: Option
     if let Some(file) = r.text(b, "service_worker", 1024) {
         let mut files = vec![file];
         files.extend(r.strings(b, "scripts"));
+        files.extend(r.text(b, "page", 1024));
+        files.truncate(MAX_ITEMS);
         return Some(Background { kind: "service_worker".into(), files, persistent: false });
     }
     if let Some(page) = r.text(b, "page", 1024) {
-        return Some(Background { kind: "page".into(), files: vec![page], persistent });
+        let mut files = vec![page];
+        files.extend(r.strings(b, "scripts"));
+        files.truncate(MAX_ITEMS);
+        return Some(Background { kind: "page".into(), files, persistent });
     }
     let files = r.strings(b, "scripts");
     (!files.is_empty()).then(|| Background { kind: "scripts".into(), files, persistent })
@@ -407,13 +469,15 @@ fn csp(r: &mut Reader, map: &Map<String, Value>) -> Option<Csp> {
     let policy = policy.to_lowercase();
     let directives: Vec<Vec<&str>> = policy.split(';').map(|d| d.split_whitespace().collect()).collect();
     let sources = |name: &str| directives.iter().find(|d| d.first() == Some(&name)).map(|d| d.iter().skip(1).copied().collect::<Vec<_>>());
-    let scripts = sources("script-src").or_else(|| sources("default-src")).unwrap_or_default();
+    let mut scripts = sources("script-src").or_else(|| sources("default-src")).unwrap_or_default();
+    scripts.extend(["script-src-elem", "script-src-attr"].iter().filter_map(|n| sources(n)).flatten());
+    if has_sandbox_policy {
+        r.limitations.push(Limitation::new("sandbox_policy", "The separate policy for sandboxed pages was not interpreted."));
+    }
     let mut remote: Vec<String> = scripts
         .iter()
         .filter(|s| !s.starts_with('\''))
-        .filter_map(|s| {
-            origin_only(s).or_else(|| (s.contains('.') || *s == "*" || s.ends_with(':')).then(|| label(s.split('/').next().unwrap_or(""))))
-        })
+        .map(|s| origin_only(s).unwrap_or_else(|| label(s.split('/').next().unwrap_or(""))))
         .collect();
     remote.sort();
     remote.dedup();

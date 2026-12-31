@@ -9,8 +9,14 @@ fn is_hidden(c: char) -> bool {
         | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
+/// Length as JavaScript counts it, so both sides apply the same limits.
+#[must_use]
+pub fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 /// Removes control, zero-width and direction-changing characters, and limits
-/// the length to `max` characters.
+/// the length to `max` UTF-16 units.
 #[must_use]
 pub fn clean(input: &str, max: usize) -> String {
     let mut out = String::new();
@@ -21,12 +27,12 @@ pub fn clean(input: &str, max: usize) -> String {
             c if c.is_control() || is_hidden(c) => continue,
             c => c,
         };
-        if count == max {
+        if count + c.len_utf16() > max {
             out.push('…');
             break;
         }
         out.push(c);
-        count += 1;
+        count += c.len_utf16();
     }
     out
 }

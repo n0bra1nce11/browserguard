@@ -46,7 +46,7 @@ enum Host {
 
 const WEB_SCHEMES: [&str; 3] = ["*", "http", "https"];
 /// Common two-label public suffixes. The list is a review aid and is not complete.
-const TWO_LABEL_SUFFIXES: [&str; 24] = [
+const TWO_LABEL_SUFFIXES: [&str; 48] = [
     "co.uk",
     "org.uk",
     "gov.uk",
@@ -71,6 +71,30 @@ const TWO_LABEL_SUFFIXES: [&str; 24] = [
     "web.app",
     "blogspot.com",
     "herokuapp.com",
+    "co.il",
+    "com.ar",
+    "com.ua",
+    "com.my",
+    "com.ph",
+    "com.vn",
+    "com.pl",
+    "com.eg",
+    "com.sa",
+    "com.pk",
+    "com.co",
+    "com.pe",
+    "co.id",
+    "co.th",
+    "or.jp",
+    "ne.jp",
+    "net.br",
+    "org.br",
+    "net.cn",
+    "org.cn",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app",
 ];
 
 impl HostScope {
@@ -137,7 +161,10 @@ fn parse_parts(raw: &str) -> Option<Parts> {
 }
 
 fn is_local(host: &str) -> bool {
-    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]"
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "[::1]"
+        || host.parse::<std::net::Ipv4Addr>().is_ok_and(|a| a.is_loopback())
 }
 
 fn breadth(p: &Parts) -> ScopeBreadth {
@@ -149,7 +176,7 @@ fn breadth(p: &Parts) -> ScopeBreadth {
     }
     match &p.host {
         Host::Everything | Host::Any => ScopeBreadth::AllSites,
-        Host::Suffix(s) if is_local(s) => ScopeBreadth::Local,
+        Host::Suffix(s) if s == "localhost" || s.ends_with(".localhost") => ScopeBreadth::Local,
         Host::Suffix(s) if !s.contains('.') || TWO_LABEL_SUFFIXES.contains(&s.as_str()) => ScopeBreadth::BroadSuffix,
         Host::Suffix(_) => ScopeBreadth::DomainAndSubdomains,
         Host::Exact(h) if is_local(h) => ScopeBreadth::Local,
