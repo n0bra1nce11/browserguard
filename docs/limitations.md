@@ -14,8 +14,12 @@
 
 **Monitoring starts fully after a restart of the background service.** Browsers pass new access and event listeners to it only then. This usually takes less than a minute, and the permission center says while it is pending. Changes in that time are found by comparing lists.
 
+**A restart of the computer or browser looks like a gap.** Sites and permissions are compared with the last stored list, so the time of such a change is a period, not a moment.
+
+**Container tabs and private windows.** Browsers keep their data apart. The dashboard refuses to open in a Firefox container tab, and BrowserGuard does not run in private windows.
+
 **Browser settings are not checked.** Reading Safe Browsing, privacy or update settings needs permissions that BrowserGuard does not request. They are shown as unknown.
 
 **Another extension with strong privileges can mislead it.** Debugger access, or software on the computer, can change the browser or BrowserGuard itself.
 
-**Limits for files.** 20 MB for each file, 10,000 entries, and a time limit for each analysis. Anything skipped is listed in the result.
+**Limits for files.** 20 MB for each file, 5,000 entries, 64 MB unpacked, and a time limit for each analysis. Anything skipped is listed in the result.

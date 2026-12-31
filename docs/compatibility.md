@@ -14,4 +14,4 @@ Tested with Chromium 156 and Firefox 153 ESR on Linux. The minimum versions are 
 | Regular checks | optional permission | included |
 | File analysis, policies, history, reports | yes | yes |
 
-Firefox for Android is not supported.
+BrowserGuard does not run in private windows, and its dashboard does not open in Firefox container tabs. Firefox for Android is not supported.

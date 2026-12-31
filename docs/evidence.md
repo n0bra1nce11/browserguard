@@ -23,6 +23,18 @@ Each statement in BrowserGuard has a type of evidence.
 - **Change**: something is different from the previous list.
 - **Not covered**: BrowserGuard could not check it.
 
+## When a finding comes back
+
+A review applies to the evidence that you saw. BrowserGuard stores a fingerprint of that evidence with your decision. The finding asks for you again if:
+
+- the evidence changed, for example because the extension gained another permission,
+- the end date of an accepted risk has passed, or
+- you marked it as done, it went away, and it returned.
+
+Exceptions to a policy work the same way: they cover the access that you saw, not later access.
+
+An extension that is turned off keeps its findings with a lower priority, because it cannot use its access until someone turns it on.
+
 ## Unknown is not "none"
 
 Browsers leave out some information. Firefox, for example, does not report the permissions of disabled add-ons. BrowserGuard then shows "Not reported", keeps the last known access with its date, and does not count the extension as harmless.

@@ -28,7 +28,9 @@ Open **Extensions** and choose a name. You see its site access, each permission 
 
 - **In review**: you are looking into it.
 - **Risk accepted**: you know about it and it is fine. Give a reason. With an end date, the finding comes back after that day.
-- **Done**: no further action.
+- **Done**: you dealt with the cause.
+
+A finding opens again when its evidence changes. [Evidence and confidence](evidence.md) explains when.
 
 ## Watch for changes
 
@@ -36,7 +38,7 @@ Choose **Start monitoring** in the permission center. BrowserGuard then notices 
 
 ## Write a policy
 
-Open **Policies** and choose **New policy**. "Only approved extensions" starts with everything you have now, so any new extension creates a finding. Export a policy to use it in another browser. To allow a single case, open its finding and add an exception with a reason.
+Open **Policies** and choose **New policy**. "Only approved extensions" starts with everything you have now, so any new extension creates a finding. Export a policy to use it in another browser. To allow a single case, open its finding and add an exception with a reason. The exception ends when the access changes.
 
 ## Share a report
 
