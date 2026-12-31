@@ -31,6 +31,7 @@ struct Level {
 const NESTING_WORDS: [&str; 14] =
     ["if", "for", "while", "do", "with", "else", "new", "typeof", "void", "delete", "await", "yield", "extends", "function"];
 const CONTROL_WORDS: [&str; 5] = ["if", "for", "while", "with", "catch"];
+const CAST_WEIGHT: usize = 24;
 const OPERATOR_WORDS: [&str; 10] = ["in", "of", "instanceof", "return", "throw", "class", "const", "let", "var", "export"];
 
 const fn is_word(b: u8) -> bool {
@@ -192,6 +193,10 @@ impl Scanner<'_> {
         {
             level.declaration = true;
         }
+        if matches!(word, "as" | "satisfies") && self.previous == Previous::Operand {
+            self.cast();
+            return;
+        }
         // `else` and `extends` continue the construct before them.
         if !matches!(word, "else" | "extends" | "in" | "of" | "instanceof") {
             self.begin();
@@ -206,6 +211,19 @@ impl Scanner<'_> {
             self.previous = Previous::Operand;
         }
         self.block_next = matches!(word, "else" | "do" | "try" | "finally");
+    }
+
+    /// `x as [` is not JavaScript, but the parser reads the type and tries each level twice.
+    /// The high count allows only a few of them inside each other.
+    fn cast(&mut self) {
+        self.reset();
+        for _ in 0..CAST_WEIGHT {
+            self.nest();
+        }
+        let next = self.b.get(self.at..).unwrap_or_default().iter().position(|c| !c.is_ascii_whitespace()).map_or(self.at, |i| self.at + i);
+        let divides = self.b.get(next) == Some(&b'/') && !matches!(self.b.get(next + 1), Some(b'/' | b'*'));
+        self.previous = if divides { Previous::Operand } else { Previous::Open };
+        self.block_next = false;
     }
 
     fn operator(&mut self, c: u8) {
