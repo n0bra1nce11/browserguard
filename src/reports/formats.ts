@@ -1,5 +1,6 @@
+import type { AccessCatalogue } from '../shared/access.ts';
 import type { Change } from '../shared/types.ts';
-import { CHANGE, CONFIDENCE, EVIDENCE, NATURE, NO_PROOF, REVIEW, SEVERITY } from '../shared/words.ts';
+import { CHANGE, CONFIDENCE, EVIDENCE, NATURE, NO_PROOF, REOPENED, REVIEW, SEVERITY } from '../shared/words.ts';
 import { type Assessment, generalizeHost } from './assessment.ts';
 
 const iso = (at: number | null): string => (at === null ? 'never' : new Date(at).toISOString().replace('T', ' ').slice(0, 16) + ' UTC');
@@ -20,6 +21,11 @@ export function extensionsCsv(a: Assessment): string {
   return `\ufeff${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
 
+const standing = (f: Assessment['findings'][number]): string => `${REVIEW[f.status]}${f.reopened ? ` (${REOPENED[f.reopened]})` : f.status === 'accepted_risk' && f.acceptedUntil !== null ? ` until ${iso(f.acceptedUntil)}` : ''}`;
+type Row = Assessment['changes'][number];
+const period = (c: Row): string => (c.notBefore === null ? `before ${iso(c.at)}` : `${iso(c.notBefore)} to ${iso(c.at)}`);
+const deltas = (c: Row): string => [...c.addedPermissions, ...c.addedHosts].map((p) => `+ ${p}`).concat([...c.removedPermissions, ...c.removedHosts].map((p) => `- ${p}`)).join(', ');
+
 const hidden = (a: Assessment): string => {
   const parts = [!a.includes.hosts && 'site names', !a.includes.identifiers && 'extension identifiers', !a.includes.notes && 'your notes'].filter((x): x is string => typeof x === 'string');
   return parts.length ? `Left out of this report: ${parts.join(', ')}.` : 'This report includes site names, identifiers and notes.';
@@ -33,7 +39,7 @@ export function toMarkdown(a: Assessment): string {
   out.push('', '## Findings', '');
   if (a.findings.length === 0) out.push('No active findings.', '');
   for (const f of a.findings) {
-    out.push(`### ${m(f.title)}: ${m(f.subject)}`, '', `${SEVERITY[f.severity]}. ${NATURE[f.nature][0]}. ${CONFIDENCE[f.confidence]}. Review status: ${REVIEW[f.status]}.${f.exception ? ' Covered by a policy exception.' : ''}`, '', m(f.explanation), '');
+    out.push(`### ${m(f.title)}: ${m(f.subject)}`, '', `${SEVERITY[f.severity]}. ${NATURE[f.nature][0]}. ${CONFIDENCE[f.confidence]}. Review status: ${standing(f)}.${f.exception ? ' Covered by a policy exception.' : ''}`, '', m(f.explanation), '');
     for (const e of f.evidence) out.push(`- ${EVIDENCE[e.kind][0]}: ${m(e.statement)}${e.location ? ` (${m(e.location)})` : ''}`);
     for (const l of f.limitations) out.push(`- Limit: ${m(l)}`);
     out.push('', `Recommended: ${m(f.recommendation)}`, '');
@@ -42,6 +48,9 @@ export function toMarkdown(a: Assessment): string {
   }
   out.push('## Extensions', '', '| Name | Version | State | Permissions | Site access | Note |', '|---|---|---|---|---|---|');
   for (const e of a.extensions) out.push(`| ${m(e.name)} | ${m(e.version)} | ${e.enabled ? 'on' : 'off'} | ${m(listed(e.permissions))} | ${m(listed(e.hostPermissions))} | ${m(e.note)} |`);
+  out.push('', '## Changes', '');
+  if (a.changes.length === 0) out.push('No recorded changes.');
+  for (const c of a.changes) out.push(`- ${CHANGE[c.kind]}: ${m(c.name)} (${m(period(c))}). ${m([c.statement, deltas(c)].filter(Boolean).join(' '))}`);
   return `${out.join('\n')}\n`;
 }
 
@@ -49,9 +58,9 @@ const STYLE = 'body{font:16px/1.55 system-ui,sans-serif;max-width:60rem;margin:2
 
 export function toHtml(a: Assessment): string {
   const h = escapeHtml;
-  const findings = a.findings.map((f) => `<article><h3>${h(f.title)}: ${h(f.subject)}</h3><p class="meta">${SEVERITY[f.severity]} · ${NATURE[f.nature][0]} · ${CONFIDENCE[f.confidence]} · ${REVIEW[f.status]}${f.exception ? ' · Policy exception' : ''} · ${h(f.id)}</p><p>${h(f.explanation)}</p><ul>${f.evidence.map((e) => `<li><strong>${EVIDENCE[e.kind][0]}:</strong> ${h(e.statement)}${e.location ? ` <span class="meta">${h(e.location)}</span>` : ''}</li>`).join('')}${f.limitations.map((l) => `<li><strong>Limit:</strong> ${h(l)}</li>`).join('')}</ul><p><strong>Recommended:</strong> ${h(f.recommendation)}</p>${f.reason ? `<p><strong>Reason given:</strong> ${h(f.reason)}</p>` : ''}${f.note ? `<p><strong>Note:</strong> ${h(f.note)}</p>` : ''}</article>`).join('');
+  const findings = a.findings.map((f) => `<article><h3>${h(f.title)}: ${h(f.subject)}</h3><p class="meta">${SEVERITY[f.severity]} · ${NATURE[f.nature][0]} · ${CONFIDENCE[f.confidence]} · ${standing(f)}${f.exception ? ' · Policy exception' : ''} · ${h(f.id)}</p><p>${h(f.explanation)}</p><ul>${f.evidence.map((e) => `<li><strong>${EVIDENCE[e.kind][0]}:</strong> ${h(e.statement)}${e.location ? ` <span class="meta">${h(e.location)}</span>` : ''}</li>`).join('')}${f.limitations.map((l) => `<li><strong>Limit:</strong> ${h(l)}</li>`).join('')}</ul><p><strong>Recommended:</strong> ${h(f.recommendation)}</p>${f.reason ? `<p><strong>Reason given:</strong> ${h(f.reason)}</p>` : ''}${f.note ? `<p><strong>Note:</strong> ${h(f.note)}</p>` : ''}</article>`).join('');
   const rows = a.extensions.map((e) => `<tr><td>${h(e.name)}</td><td>${h(e.version)}</td><td>${e.enabled ? 'On' : 'Off'}</td><td>${h(listed(e.permissions))}</td><td>${h(listed(e.hostPermissions))}</td><td>${h(e.note)}</td></tr>`).join('');
-  const changes = a.changes.map((c) => `<tr><td>${iso(c.at)}</td><td>${h(c.name)}</td><td>${CHANGE[c.kind]}</td><td>${h([c.statement, ...c.addedPermissions.map((p) => `+ ${p}`), ...c.addedHosts.map((p) => `+ ${p}`)].join(' '))}</td></tr>`).join('');
+  const changes = a.changes.map((c) => `<tr><td>${iso(c.at)}</td><td>${h(c.name)}</td><td>${CHANGE[c.kind]}</td><td>${h(`${c.statement} ${deltas(c)}`)}</td></tr>`).join('');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BrowserGuard assessment</title><style>${STYLE}</style></head><body>
 <h1>BrowserGuard assessment</h1>
@@ -65,9 +74,9 @@ export function toHtml(a: Assessment): string {
 `;
 }
 
-export function comparisonMarkdown(input: { from: number; to: number; changes: Change[]; redact: boolean }): string {
+export function comparisonMarkdown(input: { from: number; to: number; changes: Change[]; /** Meaning of the site patterns if their names are left out, otherwise null. */ hosts: AccessCatalogue['hosts'] | null }): string {
   const m = escapeMarkdown;
-  const hosts = (v: string[]) => (input.redact ? [...new Set(v.map(generalizeHost))] : v);
+  const hosts = (v: string[]) => (input.hosts ? [...new Set(v.map((h) => generalizeHost(h, input.hosts?.get(h))))] : v);
   const out = ['# BrowserGuard comparison', '', `- Earlier list: ${iso(input.from)}`, `- Later list: ${iso(input.to)}`, `- Differences: ${input.changes.length}`, '', 'The comparison shows two moments. Something that changed and changed back in between is not visible. An item that is no longer listed does not prove that it was uninstalled.', ''];
   for (const c of input.changes) {
     out.push(`## ${CHANGE[c.kind]}: ${m(c.name)}`, '', m(c.statement), '');

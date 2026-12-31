@@ -14,6 +14,8 @@ export function runPackage(request: Extract<WorkerRequest, { kind: 'package' }>,
     post({ id: request.id, kind: 'progress', processed: progress.processed, total: progress.total, next: progress.next });
     progress = unwrap(session.step()) as Progress;
   }
+  // From here on, a crash is not the fault of the last entry.
+  post({ id: request.id, kind: 'progress', processed: progress.processed, total: progress.total, next: null });
   const result = unwrap(session.finish());
   session.free();
   return result;

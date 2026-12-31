@@ -1,6 +1,6 @@
 import type { Data } from '../context.tsx';
 import { useApp } from '../context.tsx';
-import type { ExtensionRecord, Review, ScopeBreadth } from '../../../shared/types.ts';
+import type { ExtensionRecord, ScopeBreadth } from '../../../shared/types.ts';
 import { widest } from '../../../shared/access.ts';
 import { BREADTH, when } from '../../../shared/words.ts';
 import { Empty, Notice, useAction } from '../../components/parts.tsx';
@@ -10,7 +10,6 @@ export const usable = (s: string) => s === 'granted' || s === 'mandatory';
 export const hasAccess = (data: Data) => usable(data.status.permissions.management);
 export const reach = (e: ExtensionRecord, data: Data): ScopeBreadth | null | 'unknown' => (e.hostPermissions === null ? 'unknown' : widest(e.hostPermissions, data.access.hosts));
 export const reachText = (r: ReturnType<typeof reach>): string => (r === 'unknown' ? 'Not reported' : r === null ? 'None reported' : BREADTH[r]);
-export const isSettled = (r: Review | undefined, now: number): boolean => r?.status === 'done' || (r?.status === 'accepted_risk' && (r.acceptedUntil === null || r.acceptedUntil > now));
 
 export function RefreshButton() {
   const { refresh, data } = useApp();
@@ -31,5 +30,6 @@ export function Freshness() {
 }
 export function NoList() {
   const { data } = useApp();
-  return <Empty title="No extension list yet">{hasAccess(data) ? <p>Refresh the list to read it from the browser.</p> : <><p>Extension access is off, so BrowserGuard cannot list your extensions. You decide in the permission center.</p><p>You can analyze extension files without this access.</p></>}</Empty>;
+  const { lastAttempt } = data.status;
+  return <>{hasAccess(data) && lastAttempt && lastAttempt.status !== 'ok' && <Notice tone="error">The last refresh failed: {lastAttempt.message}</Notice>}<Empty title="No extension list yet">{hasAccess(data) ? <p>Refresh the list to read it from the browser.</p> : <><p>Extension access is off, so BrowserGuard cannot list your extensions. You decide in the permission center.</p><p>You can analyze extension files without this access.</p></>}</Empty></>;
 }

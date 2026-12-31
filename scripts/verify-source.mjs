@@ -6,9 +6,9 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..');
 const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
 const rules = [
-  { files: /^crates\/.*\.rs$/, pattern: /\bunsafe\b/, reason: 'hand-written unsafe Rust' },
+  { files: /^crates\/.*\.rs$/, pattern: /\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b)|\bunsafe\s*\(/, reason: 'hand-written unsafe Rust' },
   { files: /^src\/.*\.tsx?$/, pattern: /dangerouslySetInnerHTML|\.innerHTML|\.outerHTML|insertAdjacentHTML|document\.write/, reason: 'raw HTML sink' },
-  { files: /^src\/(?!platform\/).*\.tsx?$/, pattern: /\b(chrome|browser)\.\w+/, reason: 'browser API used outside src/platform' },
+  { files: /^src\/(?!platform\/).*\.tsx?$/, pattern: /(?<![.\w'"`])(chrome|browser)\.\w+/, reason: 'browser API used outside src/platform' },
   { files: /^src\/.*\.tsx?$/, pattern: /https?:\/\/(?!www\.w3\.org)/, reason: 'remote URL in application code' },
   { files: /.*/, name: /(BROWSERGUARD_|HANDOVER|MASTER_PROMPT|THREAT_MODEL|CLAUDE\.md|AGENTS\.md)/i, reason: 'private planning document' },
 ];

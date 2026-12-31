@@ -41,6 +41,14 @@ describe('engine client', () => {
     await expect(c.analyzePackage(file(), 'a.zip')).rejects.toMatchObject({ code: 'engine_trap' });
     expect(FakeWorker.started.length).toBeLessThanOrEqual(5);
   });
+  it('after repeated crashes it reads the package once more without scripts', async () => {
+    let entry = 0;
+    const c = client((m, reply) => {
+      if (m.kind === 'package' && m.skipScripts) { reply({ id: m.id, kind: 'result', value: 'without scripts' }); return; }
+      reply({ id: m.id, kind: 'progress', processed: 0, total: 9, next: entry++ }); reply({ id: m.id, kind: 'error', code: 'engine_trap', message: '' });
+    });
+    expect(await c.analyzePackage(file(), 'a.zip')).toBe('without scripts');
+  });
   it('kills a stuck worker and returns inventory without scripts', async () => {
     const c = client((m, reply) => { if (m.kind === 'package' && m.skipScripts) reply({ id: m.id, kind: 'result', value: 'inventory' }); else reply({ id: m.id, kind: 'progress', processed: 0, total: 1, next: 0 }); }, { package: 20, grace: 10 });
     expect(await c.analyzePackage(file(), 'a.zip')).toBe('inventory');

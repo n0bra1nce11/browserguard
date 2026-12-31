@@ -1,8 +1,9 @@
-import { bool, type Check, int, list, nullable, num, obj, one, SchemaError, str } from '../shared/schema.ts';
+import { bool, type Check, int, list, nullable, num, obj, one, SchemaError, str, time } from '../shared/schema.ts';
+import type { SavedPackage } from '../shared/types.ts';
 import { type Dump, MAX_TEXT, STORES } from './store.ts';
 
 export const BACKUP_FORMAT = 'browserguard.backup/1';
-export const MAX_BACKUP_BYTES = 50 * 1024 * 1024;
+export const MAX_BACKUP_BYTES = 128 * 1024 * 1024;
 export interface Backup { format: typeof BACKUP_FORMAT; createdAt: number; data: Dump }
 
 const names = (max = 1000) => list(str(2000), max);
@@ -17,11 +18,11 @@ const evidence = obj({ kind: evidenceKind, source, statement: str(4000), locatio
 const extension = obj({
   id: str(300), name: str(300), version: str(100), versionName: nullable(str(300)), description: str(600), enabled: bool, disabledReason: nullable(str(300)), type: str(100), installType: nullable(str(300)),
   permissions: nullable(names()), hostPermissions: nullable(names()), mayDisable: nullable(bool), updateOrigin: nullable(str(500)), homepageOrigin: nullable(str(500)), browserWarnings: nullable(names()), isSelf: bool,
-  lastKnown: nullable(obj({ permissions: names(), hostPermissions: names(), at: num })),
+  lastKnown: nullable(obj({ permissions: names(), hostPermissions: names(), at: time })),
 });
 const changeKind = one('installed', 'removed', 'no_longer_reported', 'enabled', 'disabled', 'version_changed', 'permissions_expanded', 'permissions_reduced');
 const finding = obj({
-  id: str(100), ruleId: str(40), rulesetVersion: str(20), title: str(300), severity, nature: one('context_review', 'declared_weakness', 'policy_mismatch', 'change_notice', 'coverage_gap'),
+  id: str(100), fingerprint: str(64), ruleId: str(40), rulesetVersion: str(20), title: str(300), severity, nature: one('context_review', 'declared_weakness', 'policy_mismatch', 'change_notice', 'coverage_gap'),
   subject: obj({ kind: one('extension', 'package'), id: str(300), name: str(300) }), evidence: list(evidence, 200), confidence, limitations: names(20), explanation: str(2000), recommendation: str(2000), policyId: str(64), exception: str(500),
 }, ['policyId', 'exception']);
 const review = one('open', 'reviewing', 'accepted_risk', 'done');
@@ -45,6 +46,7 @@ const packageReport = obj({
   html: list(obj({ file: str(2000), localScripts: int, inlineScripts: int, eventHandlers: int, remoteScripts: names(100) }), 10_000),
   missingReferences: names(), complete: bool, limitations: list(limitation, 100),
 });
+const savedPackage = obj({ sha256: str(64), savedAt: time, report: packageReport, findings: list(finding, 200) });
 const texts = names();
 const condition: Check<unknown> = (v, p) => {
   const type = one('not_approved', 'permission_denied', 'permission_not_expected', 'host_scope_exceeds', 'install_type', 'change')((v as { type?: unknown } | null)?.type, `${p}.type`);
@@ -59,35 +61,43 @@ const condition: Check<unknown> = (v, p) => {
 };
 const policy = obj({
   schema: one('browserguard.policy/1'), id: str(64), name: str(500), description: str(500), enabled: bool, rules: list(obj({ id: str(64), severity, when: condition }), 50),
-  exceptions: list(obj({ extensionId: str(300), ruleId: str(64), reason: str(500) }), 1000),
+  exceptions: list(obj({ extensionId: str(300), ruleId: str(64), reason: str(500), fingerprint: str(64) }, ['fingerprint']), 1000),
 });
 const permissions = obj({ management: permission, notifications: permission, alarms: permission });
 
 const backup = obj({
-  format: one(BACKUP_FORMAT), createdAt: num,
+  format: one(BACKUP_FORMAT), createdAt: time,
   data: obj({
     snapshots: list(obj({
-      id: int, at: num, confirmedAt: num, source: one('manual', 'event', 'startup', 'alarm', 'permission', 'monitoring_started'), browser: obj({ family, name: str(100), version: str(100) }),
+      id: int, at: time, confirmedAt: time, source: one('manual', 'event', 'startup', 'alarm', 'permission', 'monitoring_started'), browser: obj({ family, name: str(100), version: str(100) }),
       permissions, extensions: list(extension, 2000), limitations: list(limitation, 50),
     }), 1000),
     changes: list(obj({
-      id: int, at: num, notBefore: nullable(num), browser: family, permission, limitations: names(50), kind: changeKind, extensionId: str(300), name: str(300), fromVersion: nullable(str(100)), toVersion: nullable(str(100)),
+      id: int, at: time, notBefore: nullable(time), browser: family, permission, limitations: names(50), kind: changeKind, extensionId: str(300), name: str(300), fromVersion: nullable(str(100)), toVersion: nullable(str(100)),
       addedPermissions: names(), removedPermissions: names(), addedHosts: names(), removedHosts: names(), source, confidence, statement: str(1000),
     }), 20_000),
-    coverage: list(obj({ id: int, kind: one('monitoring', 'gap'), from: num, to: nullable(num), reason: one('not_running', 'permission_missing', 'user') }), 5000),
-    findings: list(obj({ id: str(100), finding, firstSeen: num, lastSeen: num, active: bool }), 50_000),
-    reviews: list(obj({ findingId: str(320), status: review, note: str(MAX_TEXT), reason: str(MAX_TEXT), acceptedUntil: nullable(num), updatedAt: num, history: list(obj({ at: num, status: review }), 50) }), 50_000),
+    coverage: list(obj({ id: int, kind: one('monitoring', 'gap'), from: time, to: nullable(time), reason: one('not_running', 'permission_missing', 'user') }), 5000),
+    findings: list(obj({ id: str(100), finding, firstSeen: time, lastSeen: time, activeSince: time, active: bool }), 50_000),
+    reviews: list(obj({ findingId: str(320), status: review, note: str(MAX_TEXT), reason: str(MAX_TEXT), acceptedUntil: nullable(time), fingerprint: nullable(str(64)), updatedAt: time, history: list(obj({ at: time, status: review }), 50) }), 50_000),
     policies: list(policy, 500),
-    packages: list(obj({ sha256: str(64), savedAt: num, report: packageReport, findings: list(finding, 200) }), 500),
+    packages: list(savedPackage, 500),
   }),
 });
 
-export const findingSchema = finding;
 export const createBackup = (data: Dump, createdAt: number): Backup => ({ format: BACKUP_FORMAT, createdAt, data });
+
+/** Checks an analysis before it is stored, so that stored data always fits into a backup. */
+export const checkPackage = (p: SavedPackage): SavedPackage => savedPackage(p, 'analysis') as unknown as SavedPackage;
+/** Text of a backup that is known to open again. */
+export function writeBackup(data: Dump, createdAt: number): string {
+  const text = JSON.stringify(createBackup(data, createdAt));
+  try { parseBackup(text); } catch (e) { throw new Error(`The backup was not created, because it could not be restored later. ${e instanceof Error ? e.message : ''}`); }
+  return text;
+}
 
 /** Reads a backup file. It either returns fully checked data or throws. */
 export function parseBackup(text: string): Backup {
-  if (text.length > MAX_BACKUP_BYTES) throw new SchemaError('', 'the file is too large');
+  if (text.length > MAX_BACKUP_BYTES) throw new SchemaError('', `the file is larger than ${MAX_BACKUP_BYTES / 1048576} MB`);
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { throw new SchemaError('', 'this is not a JSON file'); }
   const checked = backup(raw, '') as unknown as Backup;

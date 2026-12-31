@@ -14,7 +14,8 @@ export function Reports() {
   const [opened] = useState(() => Date.now());
   const action = useAction();
   const { snapshot, findings, reviews, changes, coverage } = data;
-  const report = useMemo(() => buildAssessment({ snapshot, findings, reviews: [...reviews.values()], changes, coverage }, { hosts, identifiers, notes }, opened), [snapshot, findings, reviews, changes, coverage, hosts, identifiers, notes, opened]);
+  const siteNames = data.access.hosts;
+  const report = useMemo(() => buildAssessment({ snapshot, findings, reviews: [...reviews.values()], changes, coverage, hosts: siteNames }, { hosts, identifiers, notes }, opened), [snapshot, findings, reviews, changes, coverage, siteNames, hosts, identifiers, notes, opened]);
   const save = (ext: string, type: string, write: (a: Assessment) => string) => { const text = write({ ...report, createdAt: Date.now() }); saveFile(`browserguard-assessment-${fileDate()}.${ext}`, type, text); };
   return <Page title="Reports" intro="Files for sharing or keeping. Each report shows what it leaves out.">
     {!snapshot ? <Empty title="Nothing to report yet"><p>A report needs an extension list. Turn on extension access and refresh the list first.</p></Empty> : <>

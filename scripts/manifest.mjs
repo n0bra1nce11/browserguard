@@ -15,6 +15,8 @@ const base = {
   icons: { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png', 48: 'icons/icon-48.png', 128: 'icons/icon-128.png' },
   action: { default_title: 'BrowserGuard', default_popup: 'popup.html', default_icon: { 16: 'icons/icon-16.png', 32: 'icons/icon-32.png' } },
   content_security_policy: { extension_pages: CSP },
+  // Private windows get separate storage, so a dashboard there would show nothing or the wrong data.
+  incognito: 'not_allowed',
 };
 
 export const EXPECTED = {
@@ -38,7 +40,7 @@ export function manifestFor(target) {
 
 const ALLOWED_KEYS = new Set([
   'manifest_version', 'name', 'version', 'description', 'icons', 'action', 'content_security_policy', 'permissions', 'optional_permissions',
-  'minimum_chrome_version', 'options_page', 'options_ui', 'background', 'browser_specific_settings',
+  'incognito', 'minimum_chrome_version', 'options_page', 'options_ui', 'background', 'browser_specific_settings',
 ]);
 
 /** Returns every way a manifest departs from the approved shape. Empty means approved. */
@@ -51,5 +53,10 @@ export function manifestProblems(manifest, target) {
   if (manifest.content_security_policy?.extension_pages !== CSP) problems.push('content security policy differs');
   if (Object.keys(manifest.content_security_policy ?? {}).length !== 1) problems.push('unexpected sandbox policy');
   if (manifest.manifest_version !== 3) problems.push('manifest version is not 3');
+  const sorted = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+  if (sorted(manifest) !== sorted(manifestFor(target))) problems.push('manifest differs from the approved one');
   return problems;
 }
+
+/** First line of every script, so that a file of the other browser cannot slip in. */
+export const marker = (target) => `/* BrowserGuard ${VERSION} for ${target} */`;

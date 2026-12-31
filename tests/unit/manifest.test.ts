@@ -4,6 +4,7 @@ import { manifestFor, manifestProblems } from '../../scripts/manifest.mjs';
 
 describe.each(['chromium', 'firefox'])('%s manifest', (target) => {
   it('is approved', () => { expect(manifestProblems(manifestFor(target), target)).toEqual([]); });
+  it('does not run in private windows', () => { expect(manifestFor(target).incognito).toBe('not_allowed'); });
   it.each([
     ['a new mandatory permission', { permissions: ['storage', 'tabs'] }],
     ['management made mandatory', { permissions: ['storage', 'management', 'alarms'] }],

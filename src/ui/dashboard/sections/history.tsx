@@ -1,18 +1,19 @@
 import { useState } from 'react';
 import { comparisonMarkdown } from '../../../reports/formats.ts';
+import { readCatalogue } from '../../../shared/access.ts';
 import type { Change, ChangeKind, ChangeRecord } from '../../../shared/types.ts';
 import { CHANGE, when } from '../../../shared/words.ts';
 import { Check, Codes, Empty, Field, fileDate, Limited, Page, plural, saveFile, Select, useAction } from '../../components/parts.tsx';
 import { useApp } from '../context.tsx';
 import { extensionLink, Freshness, RefreshButton } from './shared.tsx';
 
-const REASON = { not_running: 'The browser was closed or BrowserGuard was turned off.', permission_missing: 'Extension access was off.', user: '' };
+const REASON = { not_running: 'The browser was closed or BrowserGuard was turned off for some of this time.', permission_missing: 'Extension access was off.', user: '' };
 const Deltas = ({ change: c }: { change: Change }) => {
   const rows: [string, string[]][] = [['New permissions', c.addedPermissions], ['Permissions gone', c.removedPermissions], ['New site access', c.addedHosts], ['Site access gone', c.removedHosts]];
   const used = rows.filter(([, v]) => v.length > 0);
   return used.length === 0 ? null : <dl className="facts">{used.map(([k, v]) => <div key={k}><dt>{k}</dt><dd><Codes values={v} /></dd></div>)}</dl>;
 };
-const Window = ({ change: c }: { change: ChangeRecord }) => <span className="muted">{c.source === 'browser_event' ? `Noticed ${when(c.at)}` : `Between ${when(c.notBefore)} and ${when(c.at)}`}</span>;
+const Window = ({ change: c }: { change: ChangeRecord }) => <span className="muted">{c.source === 'browser_event' ? `Noticed ${when(c.at)}` : c.notBefore === null ? `Before ${when(c.at)}` : `Between ${when(c.notBefore)} and ${when(c.at)}`}</span>;
 
 export function History() {
   const { data } = useApp();
@@ -49,6 +50,10 @@ function CompareLists() {
     {result && <div role="region" aria-label="Comparison"><p>{plural(result.changes.length, 'difference')} between {when(result.from)} and {when(result.to)}.</p>
       <ul className="timeline">{result.changes.map((c, i) => <li key={i}><p><strong>{CHANGE[c.kind]}</strong> {c.name}</p><p>{c.statement}</p><Deltas change={c} /></li>)}</ul>
       <Check label="Leave site names out of the file" checked={redact} onChange={setRedact} />
-      <button type="button" onClick={() => { saveFile(`browserguard-comparison-${fileDate()}.md`, 'text/markdown', comparisonMarkdown({ ...result, redact })); }}>Download comparison</button></div>}
+      <button type="button" onClick={() => { action.run(async () => {
+        const patterns = [...new Set(result.changes.flatMap((c) => [...c.addedHosts, ...c.removedHosts]))];
+        const hosts = redact ? (await readCatalogue((r) => engine.call(r), [], patterns)).hosts : null;
+        saveFile(`browserguard-comparison-${fileDate()}.md`, 'text/markdown', comparisonMarkdown({ ...result, hosts })); return undefined;
+      }); }}>Download comparison</button></div>}
   </section>;
 }

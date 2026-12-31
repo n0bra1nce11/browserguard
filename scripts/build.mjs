@@ -2,7 +2,7 @@
 import { build } from 'esbuild';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { manifestFor } from './manifest.mjs';
+import { manifestFor, marker } from './manifest.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const wasm = path.join(root, 'dist', 'wasm');
@@ -38,6 +38,7 @@ for (const target of ['chromium', 'firefox']) {
     charset: 'utf8', logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' },
     alias: { '#engine-wasm': path.join(wasm, 'engine.js') },
     plugins: [noFunctionConstructor],
+    banner: { js: marker(target) },
     define: { __TARGET__: JSON.stringify(target), 'process.env.NODE_ENV': '"production"' },
   });
   await build({ absWorkingDir: root, entryPoints: { popup: 'src/ui/popup/popup.css', dashboard: 'src/ui/dashboard/dashboard.css' }, outdir: out, bundle: true, minify: true, logLevel: 'warning' });

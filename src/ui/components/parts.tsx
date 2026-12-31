@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { Component, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import type { Confidence, Evidence, Nature, Severity } from '../../shared/types.ts';
 import { CONFIDENCE, EVIDENCE, NATURE, SEVERITY } from '../../shared/words.ts';
 
@@ -21,6 +21,16 @@ export function EvidenceList({ items }: { items: Evidence[] }) {
 export const Codes = ({ values, none = 'None' }: { values: readonly string[] | null; none?: string }) =>
   values === null ? <span className="muted">Not reported</span> : values.length === 0 ? <span className="muted">{none}</span> : <Limited items={values} render={(v) => <li key={v}><code>{v}</code></li>} className="codes" />;
 
+/** Keeps the rest of the page usable if one section fails. Another place in the dashboard starts it again. */
+export class Boundary extends Component<{ children: ReactNode; place?: string }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError(): { failed: boolean } { return { failed: true }; }
+  override componentDidUpdate(before: { place?: string }): void { if (this.state.failed && before.place !== this.props.place) this.setState({ failed: false }); }
+  override render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return <Page title="This section could not be shown" intro="Something in the stored data was not as expected."><Notice tone="error">Nothing was changed or deleted. You can open another section, or reload the page. If it happens again, download a backup in Settings before you delete anything.</Notice><button type="button" onClick={() => { location.reload(); }}>Reload</button></Page>;
+  }
+}
 /** Long lists start short, so an unusual package cannot flood the page. */
 export function Limited<T>({ items, render, className, step = 100 }: { items: readonly T[]; render: (item: T, index: number) => ReactNode; className?: string; step?: number }) {
   const [shown, setShown] = useState(step);
@@ -56,14 +66,18 @@ export function Confirm({ open, title, action, onConfirm, onClose, children }: {
 export function useAction(): { busy: boolean; result: ReactNode; run: (work: () => Promise<string | undefined>) => void; clear: () => void } {
   const [state, setState] = useState<{ busy: boolean; text: string; bad: boolean }>({ busy: false, text: '', bad: false });
   const alive = useRef(true);
+  const running = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   return {
     busy: state.busy,
     result: <div role="status" className="result">{state.text && <span className={state.bad ? 'bad' : 'good'}>{state.text}</span>}</div>,
     clear: () => { setState({ busy: false, text: '', bad: false }); },
     run: (work) => {
+      // State arrives with the next drawing, so two quick clicks would both see "not busy".
+      if (running.current) return;
+      running.current = true;
       setState({ busy: true, text: '', bad: false });
-      work().then((text) => { if (alive.current) setState({ busy: false, text: text ?? '', bad: false }); }, (e: unknown) => { if (alive.current) setState({ busy: false, text: e instanceof Error ? e.message : 'That did not work.', bad: true }); });
+      work().then((text) => { if (alive.current) setState({ busy: false, text: text ?? '', bad: false }); }, (e: unknown) => { if (alive.current) setState({ busy: false, text: e instanceof Error ? e.message : 'That did not work.', bad: true }); }).finally(() => { running.current = false; });
     },
   };
 }
@@ -73,6 +87,11 @@ export function saveFile(name: string, type: string, text: string): void {
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
   setTimeout(() => { URL.revokeObjectURL(url); }, 60_000);
+}
+/** The day in the person's own time zone, as a date field expects it. */
+export function localDay(at: number): string {
+  const d = new Date(at);
+  return [String(d.getFullYear()).padStart(4, '0'), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
 }
 export const fileDate = (at = Date.now()): string => new Date(at).toISOString().slice(0, 10);
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;

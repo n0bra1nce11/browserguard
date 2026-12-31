@@ -16,9 +16,11 @@ const KIND: Record<string, [label: string, shape: cytoscape.Css.NodeShape]> = {
 };
 const MAX_DRAWN = 150;
 
-export function Access({ item }: { item: string | null }) {
+export const Access = ({ item }: { item: string | null }) => <Relationships key={item ?? ''} item={item} />;
+function Relationships({ item }: { item: string | null }) {
   const { data, engine } = useApp();
-  const [root, setRoot] = useState(item ?? 'all');
+  const known = item !== null && (item.startsWith('extension:') ? data.snapshot?.extensions.some((e) => `extension:${e.id}` === item) : data.packages.some((p) => `package:${p.sha256}` === item)) === true;
+  const [root, setRoot] = useState(known ? item : 'all');
   const [permission, setPermission] = useState('all');
   const [depth, setDepth] = useState(3);
   const [graph, setGraph] = useState<Graph | null>(null);
@@ -33,7 +35,11 @@ export function Access({ item }: { item: string | null }) {
     engine.call<Graph>({
       op: 'build_graph', depth, maxNodes: root === 'all' ? 400 : 800, root: root === 'all' ? null : root,
       extensions: (extensions ?? []).filter((e) => e.type !== 'theme' && holds(e.permissions)), packages: packages.map((p) => p.report).filter((p) => holds([...(p.manifest?.permissions.required ?? []), ...(p.manifest?.permissions.optional ?? [])])),
-    }).then((g) => { if (!left) { setGraph(g); setError(null); setSelected(null); } }, (e: unknown) => { if (!left) setError(e instanceof Error ? e.message : 'The graph could not be built.'); });
+    }).then((g) => { if (!left) {
+      // The same result keeps the drawing, with the zoom and the choice that the person made.
+      setGraph((old) => (JSON.stringify(old) === JSON.stringify(g) ? old : g)); setError(null);
+      setSelected((s) => (g.nodes.some((n) => n.id === s) ? s : null));
+    } }, (e: unknown) => { if (!left) setError(e instanceof Error ? e.message : 'The graph could not be built.'); });
     return () => { left = true; };
   }, [engine, extensions, packages, root, permission, depth]);
 
@@ -46,6 +52,7 @@ export function Access({ item }: { item: string | null }) {
   return <Page title="Access relationships" intro="How extensions, permissions, sites and scripts connect. Dashed lines show what could happen, not what did.">
     {!extensions && packages.length === 0 ? <Empty title="Nothing to connect yet"><p>Refresh your extension list or analyze a file first.</p></Empty> : <>
       <Freshness />
+      {item !== null && !known && <Notice tone="warn">The item from this link is no longer in the list. All items are shown.</Notice>}
       <div className="filters">
         <Select label="Show" value={root} options={roots} onChange={setRoot} />
         <Select label="Holding permission" value={permission} options={[['all', 'Any'], ...permissions.map((p): [string, string] => [p, p])]} onChange={setPermission} />

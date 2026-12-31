@@ -3,7 +3,8 @@
 import type { BrowserAdapter, LifecycleKind } from '../platform/adapter.ts';
 import type { Settings } from '../shared/messages.ts';
 import { readPrefs } from '../shared/prefs.ts';
-import type { Attempt, Change, ChangeKind, ExtensionRecord, Finding, PermissionStatus, PolicyResult, Preferences, RefreshSource, SnapshotInput, Status } from '../shared/types.ts';
+import { needsReview } from '../shared/review.ts';
+import type { Attempt, Change, ChangeKind, ExtensionRecord, Finding, FoundChange, InventoryResult, PermissionStatus, PolicyProblem, PolicyResult, Preferences, RefreshSource, SnapshotInput, Status } from '../shared/types.ts';
 import { cleanText } from '../shared/text.ts';
 import type { Store } from '../store/store.ts';
 
@@ -33,6 +34,7 @@ export class Guard {
   private prefsTail: Promise<unknown> = Promise.resolve();
   /** Browser events from the last minute that no change has used yet. */
   private events: LifecycleEvent[] = [];
+  private settled: Promise<void> | null = null;
 
   constructor(private readonly d: GuardDeps) {}
 
@@ -57,45 +59,73 @@ export class Guard {
     return run;
   }
 
-  refresh(source: RefreshSource): Promise<Attempt> { return this.exclusive(() => this.collect(source)); }
+  /** At browser start the list needs time to fill, so no automatic check starts earlier. */
+  private settle(): Promise<void> { return (this.settled ??= this.d.wait?.(SETTLE) ?? Promise.resolve()); }
+
+  async refresh(source: RefreshSource): Promise<Attempt> {
+    if (source !== 'manual' && source !== 'monitoring_started') await this.settle();
+    return this.exclusive(() => this.collect(source));
+  }
   reassess(): Promise<void> { return this.exclusive(async () => { await this.assess(); this.d.changed(); }); }
 
   private async collect(source: RefreshSource): Promise<Attempt> {
     const { adapter, store, now } = this.d;
     const at = now();
+    const prefs = await this.prefs();
+    // Consent counts at this moment. It may have ended while this check waited for its turn.
+    if (source !== 'manual' && !prefs.monitoring) return { at, status: 'skipped', message: 'Monitoring is off.' };
     if (await adapter.needsRestart()) {
       return { at, status: 'api_unavailable', message: 'The browser has not passed the new access to the background service yet. Use the dashboard to refresh.' };
     }
-    const events = this.events.filter((e) => e.at > at - 60_000);
-    const prefs = await this.prefs();
     const inventory = await adapter.readInventory();
-    const attempt: Attempt = { at, status: inventory.status, message: inventory.status === 'ok' ? '' : inventory.message };
-    await store.setMeta('lastAttempt', attempt);
     if (inventory.status !== 'ok') {
+      const attempt: Attempt = { at, status: inventory.status, message: inventory.message };
+      await store.setMeta('lastAttempt', attempt);
       if (prefs.monitoring && inventory.status === 'permission_missing') await store.openCoverage('gap', 'permission_missing', at);
       this.d.changed();
       return attempt;
     }
-    await store.closeCoverage('gap', at);
-    const previous = (await store.meta<boolean>('baselineNext')) === true ? null : await store.latestSnapshot();
-    let extensions = inventory.extensions;
-    let changes: Change[] = [];
-    if (previous) {
-      const diff = (await this.d.engine({ op: 'diff_inventories', before: previous.extensions, after: extensions, beforeAt: previous.confirmedAt })) as { changes: Change[]; extensions: ExtensionRecord[] };
-      extensions = diff.extensions;
-      changes = diff.changes.map((c) => explain(c, events));
+    let attempt: Attempt = { at, status: 'ok', message: '' };
+    let notice: (() => Promise<unknown>) | null = null;
+    try {
+      const first = await this.record(source, at, inventory);
+      const fresh = await this.assess();
+      if (prefs.notify && source !== 'manual' && source !== 'monitoring_started' && !first && fresh > 0 && usable((await adapter.permissionState()).notifications)) {
+        notice = () => adapter.notify('findings', 'BrowserGuard', fresh === 1 ? 'One new finding needs your review.' : `${fresh} new findings need your review.`);
+      }
+    } catch {
+      attempt = { at, status: 'assessment_failed', message: 'The list was read, but it could not be compared and assessed completely.' };
     }
-    this.events = this.events.filter((e) => e.at > at - 60_000 && !changes.some((c) => c.extensionId === e.id));
-    const snapshot: SnapshotInput = { at, source, browser: { family: adapter.family, ...(await adapter.describeBrowser()) }, permissions: await adapter.permissionState(), extensions, limitations: inventory.limitations };
-    await store.commitRefresh({ snapshot, changes, notBefore: previous?.confirmedAt ?? null });
-    const fresh = await this.assess();
+    await store.setMeta('lastAttempt', attempt);
     await store.prune({ now: at, days: prefs.retentionDays, maxSnapshots: prefs.maxSnapshots, maxChanges: 5000, maxPackages: 50 });
     if (prefs.monitoring) await this.d.local.set({ lastSeen: at });
-    if (prefs.notify && source !== 'manual' && source !== 'monitoring_started' && previous && fresh > 0 && usable(snapshot.permissions.notifications)) {
-      await adapter.notify('findings', 'BrowserGuard', fresh === 1 ? 'One new finding needs your review.' : `${fresh} new findings need your review.`);
-    }
     this.d.changed();
+    // A message that cannot be shown does not make the check fail.
+    await notice?.().catch(() => undefined);
     return attempt;
+  }
+
+  /** Compares the list with the previous one and stores both. Returns true for a first list. */
+  private async record(source: RefreshSource, at: number, inventory: Extract<InventoryResult, { status: 'ok' }>): Promise<boolean> {
+    const { adapter, store } = this.d;
+    const events = this.events.filter((e) => e.at > at - 60_000);
+    await store.closeCoverage('gap', at);
+    const first = (await store.meta<boolean>('baselineNext')) === true;
+    const latest = await store.latestSnapshot();
+    const previous = latest?.browser.family === adapter.family ? latest : null;
+    let extensions = inventory.extensions;
+    let changes: FoundChange[] = [];
+    if (previous) {
+      const diff = (await this.d.engine({ op: 'diff_inventories', before: previous.extensions, after: extensions, beforeAt: previous.confirmedAt })) as { changes: Change[]; extensions: ExtensionRecord[] };
+      // This also carries the last known access forward, which a new starting point keeps.
+      extensions = diff.extensions;
+      const before = new Map(previous.extensions.map((e) => [e.id, e]));
+      if (!first) changes = diff.changes.map((c) => since(explain(c, events), before.get(c.extensionId)));
+    }
+    const snapshot: SnapshotInput = { at, source, browser: { family: adapter.family, ...(await adapter.describeBrowser()) }, permissions: await adapter.permissionState(), extensions, limitations: inventory.limitations };
+    await store.commitRefresh({ snapshot, changes, notBefore: first ? null : previous?.confirmedAt ?? null });
+    this.events = this.events.filter((e) => e.at > at - 60_000 && !changes.some((c) => c.extensionId === e.id));
+    return first || !previous;
   }
 
   /** Applies all rules to stored evidence. Returns how many new findings need attention. */
@@ -104,11 +134,13 @@ export class Guard {
     const snapshot = await store.latestSnapshot();
     if (!snapshot) return 0;
     const changes = (await store.changes()).filter((c) => c.at > now() - CHANGE_WINDOW).slice(0, MAX_ASSESSED_CHANGES);
-    const result = (await this.d.engine({ op: 'assess', extensions: snapshot.extensions, changes, policies: await store.policies() })) as { findings: Finding[]; policyResults: PolicyResult[] };
+    const result = (await this.d.engine({ op: 'assess', extensions: snapshot.extensions, changes, policies: await store.policies() })) as { findings: Finding[]; policyResults: PolicyResult[]; policyProblems: PolicyProblem[] };
     const fresh = new Set(await store.syncFindings(result.findings, now()));
     await store.setMeta('policyResults', result.policyResults);
+    await store.setMeta('policyProblems', result.policyProblems);
     await store.setMeta('lastAssessment', now());
-    return result.findings.filter((f) => fresh.has(f.id) && (f.severity === 'high' || f.severity === 'medium') && !f.exception).length;
+    const reviews = new Map((await store.reviews()).map((r) => [r.findingId, r]));
+    return (await store.findings()).filter((f) => fresh.has(f.id) && needsReview(f, reviews.get(f.id), now())).length;
   }
 
   /** Handles a browser event. Without monitoring consent it does nothing. */
@@ -128,13 +160,12 @@ export class Guard {
     if (enabled) {
       await session.set({ alive: true });
       await local.set({ lastSeen: now() });
-      await store.openCoverage('monitoring', 'user', now());
+      await this.exclusive(() => store.openCoverage('monitoring', 'user', now()));
       await this.schedule();
       await this.refresh('monitoring_started');
     } else {
       await adapter.clearAlarm(ALARM);
-      await store.closeCoverage('gap', now());
-      await store.closeCoverage('monitoring', now());
+      await this.exclusive(async () => { await store.closeCoverage('gap', now()); await store.closeCoverage('monitoring', now()); });
       this.d.changed();
     }
   }
@@ -158,7 +189,9 @@ export class Guard {
     if ((await session.get('alive')).alive === true) return;
     await session.set({ alive: true });
     const lastSeen = (await local.get('lastSeen')).lastSeen;
-    if (typeof lastSeen === 'number' && lastSeen < now()) await store.addCoverage({ kind: 'gap', from: lastSeen, to: now(), reason: 'not_running' });
+    await this.exclusive(async () => {
+      if (typeof lastSeen === 'number' && lastSeen < now() && (await this.prefs()).monitoring) await store.addCoverage({ kind: 'gap', from: lastSeen, to: now(), reason: 'not_running' });
+    });
     await this.schedule();
   }
 
@@ -166,8 +199,6 @@ export class Guard {
   async boot(): Promise<void> {
     if (!(await this.prefs()).monitoring) return;
     await this.noteRestart();
-    // The event that caused this start goes first, and at browser start the list needs time to fill.
-    await this.d.wait?.(SETTLE);
     await this.refresh('startup');
   }
 
@@ -180,17 +211,18 @@ export class Guard {
     const { adapter, store, now } = this.d;
     const [unreadable, permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.needsRestart(), adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
     const effective = prefs.monitoring && usable(permissions.management);
-    const settled = new Set(reviews.filter((r) => r.status === 'done' || (r.status === 'accepted_risk' && (r.acceptedUntil === null || r.acceptedUntil > now()))).map((r) => r.findingId));
+    const reviewed = new Map(reviews.map((r) => [r.findingId, r]));
     const items = snapshot?.extensions.filter((e) => e.type !== 'theme' && !e.isSelf) ?? [];
     return {
       browser: { family: adapter.family, ...(await adapter.describeBrowser()) },
       permissions, prefs, capabilities: await adapter.capabilities(),
       monitoring: { enabled: prefs.monitoring, effective, pending: effective && (unreadable || this.d.listening === false), scheduled: effective && usable(permissions.alarms), since: coverage.find((c) => c.kind === 'monitoring' && c.to === null)?.from ?? null, reason: prefs.monitoring && !effective ? 'permission_missing' : null },
-      lastAssessment: snapshot?.confirmedAt ?? null,
+      lastList: snapshot?.confirmedAt ?? null,
+      lastAssessment: (await store.meta<number>('lastAssessment')) ?? null,
       lastAttempt: (await store.meta<Attempt>('lastAttempt')) ?? null,
       counts: {
         extensions: items.length, enabled: items.filter((e) => e.enabled).length,
-        review: findings.filter((f) => f.active && (f.finding.severity === 'high' || f.finding.severity === 'medium') && !f.finding.exception && !settled.has(f.id)).length,
+        review: findings.filter((f) => needsReview(f, reviewed.get(f.id), now())).length,
         recentChanges: changes.filter((c) => c.at > now() - 7 * DAY).length,
       },
     };
@@ -202,4 +234,11 @@ function explain(change: Change, events: LifecycleEvent[]): Change {
   if (!events.some((e) => e.id === change.extensionId && EVENT_KIND[e.kind] === change.kind)) return change;
   if (change.kind === 'no_longer_reported') return { ...change, kind: 'removed', source: 'browser_event', confidence: 'high', statement: 'The browser reported that this item was removed.' };
   return { ...change, source: 'browser_event' };
+}
+
+/** Access that the browser did not report in the previous list was last known earlier. */
+function since(change: Change, before: ExtensionRecord | undefined): FoundChange {
+  const about = change.kind === 'permissions_expanded' || change.kind === 'permissions_reduced';
+  const unreported = before && (before.permissions === null || before.hostPermissions === null);
+  return about && unreported && before.lastKnown ? { ...change, notBefore: before.lastKnown.at } : change;
 }

@@ -5,6 +5,7 @@ import { createAdapter } from '../platform/adapter.ts';
 import { webext } from '../platform/webext.ts';
 import { announceChange, withDataLock } from '../shared/channel.ts';
 import { isTrustedSender, parseRequest, type Request, type Response } from '../shared/messages.ts';
+import { claimStore } from '../store/identity.ts';
 import { openDatabase, Store } from '../store/store.ts';
 import { Guard, GuardError } from './guard.ts';
 
@@ -20,8 +21,10 @@ function guard(): Promise<Guard> {
     // A page with a newer schema can close this connection. The next call opens it again.
     db.addEventListener('versionchange', () => { started = null; });
     db.addEventListener('close', () => { started = null; });
+    const store = new Store(db);
+    await withDataLock(() => claimStore(store, api.storage.local));
     return new Guard({
-      adapter, store: new Store(db), local: api.storage.local, session: api.storage.session, now: () => Date.now(), changed: announceChange, lock: withDataLock, listening,
+      adapter, store, local: api.storage.local, session: api.storage.session, now: () => Date.now(), changed: announceChange, lock: withDataLock, listening,
       wait: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
       engine: async (request) => { await loadEngine(api.runtime.getURL('engine.wasm')); return callEngine(request); },
     });

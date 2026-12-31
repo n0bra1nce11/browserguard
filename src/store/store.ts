@@ -1,4 +1,4 @@
-import type { Change, ChangeRecord, CoverageReason, CoverageRecord, Finding, FindingRecord, Policy, Review, ReviewInput, SavedPackage, Snapshot, SnapshotInput } from '../shared/types.ts';
+import type { ChangeRecord, CoverageReason, CoverageRecord, Finding, FindingRecord, FoundChange, Policy, Review, ReviewInput, SavedPackage, Snapshot, SnapshotInput } from '../shared/types.ts';
 
 const NAME = 'browserguard';
 export type Migration = (db: IDBDatabase, transaction: IDBTransaction) => void;
@@ -43,7 +43,11 @@ export function openDatabase(migrations: readonly Migration[] = MIGRATIONS): Pro
 const done = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => { request.onsuccess = () => { resolve(request.result); }; request.onerror = () => { reject(request.error ?? new Error('storage')); }; });
 
 /** What makes two lists different. The time of last known access does not count. */
-const contentOf = (s: SnapshotInput) => JSON.stringify([s.extensions.map((e) => ({ ...e, lastKnown: e.lastKnown && { ...e.lastKnown, at: 0 } })), s.limitations, s.permissions, s.browser]);
+const contentOf = (s: SnapshotInput) => stable([s.extensions.map((e) => ({ ...e, lastKnown: e.lastKnown && { ...e.lastKnown, at: 0 } })), s.limitations, s.permissions, s.browser]);
+/** Text that does not depend on the order of fields, which differs in restored data. */
+function stable(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) => (typeof v === 'object' && v !== null && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+}
 
 export class Store {
   constructor(private readonly db: IDBDatabase) {}
@@ -80,20 +84,20 @@ export class Store {
   async policies(): Promise<Policy[]> { return (await this.all<Policy>('policies')).sort((a, b) => a.name.localeCompare(b.name)); }
   async packages(): Promise<SavedPackage[]> { return (await this.all<SavedPackage>('packages')).sort((a, b) => b.savedAt - a.savedAt); }
 
-  async commitRefresh(input: { snapshot: SnapshotInput; changes: Change[]; notBefore: number | null }): Promise<void> {
+  async commitRefresh(input: { snapshot: SnapshotInput; changes: FoundChange[]; notBefore: number | null }): Promise<void> {
     const { snapshot, changes, notBefore } = input;
     await this.write(['snapshots', 'changes', 'meta'], async (get) => {
       const latest = (await done(get('snapshots').openCursor(null, 'prev')))?.value as Snapshot | undefined;
       if (latest && contentOf(latest) === contentOf(snapshot)) get('snapshots').put({ ...latest, confirmedAt: snapshot.at });
       else get('snapshots').add({ ...snapshot, confirmedAt: snapshot.at });
       for (const c of changes) {
-        get('changes').add({ ...c, at: snapshot.at, notBefore, browser: snapshot.browser.family, permission: snapshot.permissions.management, limitations: snapshot.limitations.map((l) => l.code) });
+        get('changes').add({ ...c, at: snapshot.at, notBefore: c.notBefore ?? notBefore, browser: snapshot.browser.family, permission: snapshot.permissions.management, limitations: snapshot.limitations.map((l) => l.code) });
       }
       get('meta').put(false, 'baselineNext');
     });
   }
 
-  /** Stores the current findings and returns the identifiers that were not active before. */
+  /** Stores the current findings and returns those that are new or have new evidence. */
   async syncFindings(current: Finding[], at: number): Promise<string[]> {
     return this.write(['findings'], async (get) => {
       const store = get('findings');
@@ -101,8 +105,8 @@ export class Store {
       const fresh: string[] = [];
       for (const finding of current) {
         const known = old.get(finding.id);
-        if (!known?.active) fresh.push(finding.id);
-        store.put({ id: finding.id, finding, firstSeen: known?.firstSeen ?? at, lastSeen: at, active: true } satisfies FindingRecord);
+        if (!known?.active || known.finding.fingerprint !== finding.fingerprint) fresh.push(finding.id);
+        store.put({ id: finding.id, finding, firstSeen: known?.firstSeen ?? at, lastSeen: at, activeSince: known?.active ? known.activeSince : at, active: true } satisfies FindingRecord);
         old.delete(finding.id);
       }
       for (const gone of old.values()) if (gone.active) store.put({ ...gone, active: false });
@@ -112,6 +116,7 @@ export class Store {
 
   async saveReview(input: ReviewInput, at: number): Promise<void> {
     if (input.status === 'accepted_risk' && input.reason.trim() === '') throw new Error('Give a reason before you accept a risk.');
+    if (input.acceptedUntil !== null && input.acceptedUntil <= at) throw new Error('Choose a day that is not over yet.');
     if (input.note.length > MAX_TEXT || input.reason.length > MAX_TEXT) throw new Error('The text is too long.');
     await this.write(['reviews'], async (get) => {
       const known = (await done(get('reviews').get(input.findingId) as IDBRequest<Review | undefined>));
@@ -157,16 +162,33 @@ export class Store {
     });
   }
 
+  /** Reads everything at one moment. */
   async dump(): Promise<Dump> {
-    return { snapshots: await this.snapshots(), changes: await this.changes(), coverage: await this.coverage(), findings: await this.findings(), reviews: await this.reviews(), policies: await this.policies(), packages: await this.packages() };
+    const transaction = this.db.transaction([...STORES]);
+    const [snapshots, changes, coverage, findings, reviews, policies, packages] = await Promise.all(STORES.map((name) => done(transaction.objectStore(name).getAll() as IDBRequest<unknown[]>)));
+    return { snapshots, changes, coverage, findings, reviews, policies, packages } as Dump;
   }
   /** Replaces everything in one transaction. The next refresh starts from a new baseline. */
-  async restore(data: Dump): Promise<void> {
+  async restore(backup: { createdAt: number; data: Dump }, { now, monitoring }: { now: number; monitoring: boolean }): Promise<void> {
+    const { data, createdAt } = backup;
+    // Nothing is known about the time after the backup, so its open periods end there.
+    const coverage = data.coverage.map((c) => (c.to === null ? { ...c, to: Math.max(c.from, createdAt) } : c));
     await this.write([...STORES, 'meta'], async (get) => {
-      for (const name of STORES) { get(name).clear(); for (const item of data[name]) get(name).put(item); }
-      get('meta').clear();
+      await this.empty(get);
+      for (const name of ['findings', 'reviews', 'policies', 'packages'] as const) for (const item of data[name]) get(name).put(item);
+      // These get new numbers in the same order. A number from a file could block later ones.
+      for (const [name, items] of [['snapshots', data.snapshots], ['changes', data.changes], ['coverage', coverage]] as const) {
+        for (const entry of [...items].sort((a, b) => a.id - b.id)) { const item: Partial<typeof entry> = { ...entry }; delete item.id; get(name).add(item); }
+      }
+      if (monitoring) get('coverage').add({ kind: 'monitoring', reason: 'user', from: now, to: null } satisfies Omit<CoverageRecord, 'id'>);
       get('meta').put(true, 'baselineNext');
     });
   }
-  async clearAll(): Promise<void> { await this.write([...STORES, 'meta'], async (get) => { for (const name of [...STORES, 'meta']) get(name).clear(); }); }
+  /** Removes all data. The mark that tells this database apart from others stays. */
+  private async empty(get: (name: string) => IDBObjectStore): Promise<void> {
+    const mark: unknown = await done(get('meta').get('storeMark'));
+    for (const name of [...STORES, 'meta']) get(name).clear();
+    if (mark !== undefined) get('meta').put(mark, 'storeMark');
+  }
+  async clearAll(): Promise<void> { await this.write([...STORES, 'meta'], (get) => this.empty(get)); }
 }

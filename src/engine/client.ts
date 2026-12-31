@@ -45,9 +45,10 @@ export class EngineClient {
         if ('value' in r) return r.value as T;
         const crashed = r.code === 'engine_trap' || r.code === 'engine_timeout';
         crashes += 1;
-        if (!crashed || r.entry === null || crashes > MAX_CRASHES || (r.code === 'engine_timeout' && skipScripts)) throw new AnalysisError(r.code, r.message);
-        skip.push({ index: r.entry, reason: r.code });
-        if (r.code === 'engine_timeout') { skipScripts = true; deadline = Math.min(deadline, 10_000); }
+        // After too many crashes, one last try leaves all scripts unread and says so in the report.
+        if (!crashed || skipScripts) throw new AnalysisError(r.code, r.message);
+        if (r.entry !== null) skip.push({ index: r.entry, reason: r.code });
+        if (r.code === 'engine_timeout' || r.entry === null || crashes > MAX_CRASHES) { skipScripts = true; deadline = Math.min(deadline, 10_000); }
       }
     });
   }

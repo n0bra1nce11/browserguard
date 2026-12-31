@@ -42,6 +42,8 @@ export interface Change {
   addedPermissions: string[]; removedPermissions: string[]; addedHosts: string[]; removedHosts: string[];
   source: EvidenceSource; confidence: Confidence; statement: string;
 }
+/** A change that has just been found. `notBefore` is set if it differs from the previous list. */
+export interface FoundChange extends Change { notBefore?: number }
 /** A change with the period in which it happened. `notBefore` is the previous confirmed list. */
 export interface ChangeRecord extends Change { id: number; at: number; notBefore: number | null; browser: BrowserFamily; permission: PermissionStatus; limitations: string[] }
 
@@ -54,14 +56,14 @@ export interface Snapshot extends SnapshotInput { id: number; confirmedAt: numbe
 
 export type Nature = 'context_review' | 'declared_weakness' | 'policy_mismatch' | 'change_notice' | 'coverage_gap';
 export interface Finding {
-  id: string; ruleId: string; rulesetVersion: string; title: string; severity: Severity; nature: Nature;
+  id: string; /** Stands for the evidence. It changes when the evidence changes. */ fingerprint: string; ruleId: string; rulesetVersion: string; title: string; severity: Severity; nature: Nature;
   subject: { kind: 'extension' | 'package'; id: string; name: string };
   evidence: Evidence[]; confidence: Confidence; limitations: string[]; explanation: string; recommendation: string;
   policyId?: string; exception?: string;
 }
-export interface FindingRecord { id: string; finding: Finding; firstSeen: number; lastSeen: number; active: boolean }
+export interface FindingRecord { id: string; finding: Finding; firstSeen: number; lastSeen: number; /** Start of the current period without interruption. */ activeSince: number; active: boolean }
 export type ReviewStatus = 'open' | 'reviewing' | 'accepted_risk' | 'done';
-export interface ReviewInput { findingId: string; status: ReviewStatus; note: string; reason: string; acceptedUntil: number | null }
+export interface ReviewInput { findingId: string; status: ReviewStatus; note: string; reason: string; acceptedUntil: number | null; /** The evidence that the person saw. */ fingerprint: string | null }
 export interface Review extends ReviewInput { updatedAt: number; history: { at: number; status: ReviewStatus }[] }
 
 export type PolicyCondition =
@@ -74,9 +76,10 @@ export type PolicyCondition =
 export interface Policy {
   schema: 'browserguard.policy/1'; id: string; name: string; description: string; enabled: boolean;
   rules: { id: string; severity: Severity; when: PolicyCondition }[];
-  exceptions: { extensionId: string; ruleId: string; reason: string }[];
+  exceptions: { extensionId: string; ruleId: string; reason: string; fingerprint?: string }[];
 }
-export interface PolicyResult { policyId: string; ruleId: string; mismatches: number; passes: number; unknown: number }
+export interface PolicyResult { policyId: string; ruleId: string; mismatches: number; /** Mismatches that an exception covers. */ excepted: number; passes: number; unknown: number }
+export interface PolicyProblem { policyId: string; message: string }
 
 export type ScopeBreadth = 'unrecognized' | 'local' | 'browser_pages' | 'single_host' | 'domain_and_subdomains' | 'files' | 'broad_suffix' | 'all_sites';
 export interface HostScope { pattern: string; breadth: ScopeBreadth }
@@ -107,11 +110,12 @@ export type CoverageReason = 'not_running' | 'permission_missing' | 'user';
 export interface CoverageRecord { id: number; kind: 'monitoring' | 'gap'; from: number; to: number | null; reason: CoverageReason }
 
 export interface Preferences { monitoring: boolean; intervalMinutes: number; notify: boolean; theme: 'system' | 'light' | 'dark'; retentionDays: number; maxSnapshots: number }
-export interface Attempt { at: number; status: InventoryResult['status']; message: string }
+export interface Attempt { at: number; status: InventoryResult['status'] | 'assessment_failed' | 'skipped'; message: string }
 export interface Status {
   browser: { family: BrowserFamily; name: string; version: string };
   permissions: PermissionState; capabilities: Capability[]; prefs: Preferences;
   monitoring: { enabled: boolean; effective: boolean; /** Events start after the background context restarts. */ pending: boolean; scheduled: boolean; since: number | null; reason: CoverageReason | null };
-  lastAssessment: number | null; lastAttempt: Attempt | null;
+  /** Time of the newest list, and of the last time that all rules were applied. */
+  lastList: number | null; lastAssessment: number | null; lastAttempt: Attempt | null;
   counts: { extensions: number; enabled: number; review: number; recentChanges: number };
 }

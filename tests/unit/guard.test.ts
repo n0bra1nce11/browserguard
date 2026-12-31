@@ -225,3 +225,80 @@ describe('removal events', () => {
     expect(await store.changes()).toMatchObject([{ kind: 'removed' }]);
   });
 });
+
+describe('consent at the moment of collection', () => {
+  it('a waiting automatic check does nothing after monitoring was stopped', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { open = r; });
+    const g = new Guard({ adapter, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined, wait: () => gate });
+    await make().setMonitoring(true);
+    const pending = [g.boot(), g.wake('alarm'), g.lifecycle('installed', extension('b')), g.permissionsChanged()];
+    await make().setMonitoring(false); await store.clearAll();
+    state.list = [extension('a'), extension('b')];
+    open(); await Promise.all(pending);
+    expect(await store.latestSnapshot()).toBeNull();
+    expect(await store.coverage()).toEqual([]);
+  });
+  it('every automatic check waits until the browser has settled', async () => {
+    await make().setMonitoring(true);
+    let ready = false; const seen: boolean[] = [];
+    const g = new Guard({ adapter: { ...adapter, readInventory: async () => { seen.push(ready); return adapter.readInventory(); } }, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined, wait: async () => { await Promise.resolve(); ready = true; } });
+    await g.lifecycle('enabled', extension('a'));
+    expect(seen).toEqual([true]);
+  });
+});
+
+describe('failures', () => {
+  const failing = (op: string) => new Guard({ adapter, store, local, session, engine: async (r) => { if ((r as { op: string }).op === op) throw new Error('stopped'); return callEngine(r); }, now: () => state.now, changed: () => undefined });
+  it('a list without an assessment is not called a success', async () => {
+    expect(await failing('assess').refresh('manual')).toMatchObject({ status: 'assessment_failed' });
+    const s = await make().status();
+    expect(s.lastAttempt).toMatchObject({ status: 'assessment_failed' });
+    expect(s).toMatchObject({ lastList: 1000, lastAssessment: null });
+    state.now = 2000; await make().refresh('manual');
+    expect(await make().status()).toMatchObject({ lastAttempt: { status: 'ok' }, lastAssessment: 2000 });
+  });
+  it('a comparison that fails is recorded and keeps the old list', async () => {
+    await make().refresh('manual'); state.now = 2000; state.list = [];
+    expect(await failing('diff_inventories').refresh('manual')).toMatchObject({ status: 'assessment_failed' });
+    expect((await store.latestSnapshot())?.extensions).toHaveLength(1);
+  });
+  it('a notification that fails does not fail the check', async () => {
+    const changed = vi.fn();
+    const g = new Guard({ adapter: { ...adapter, notify: async () => { throw new Error('no'); } }, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed });
+    await g.setMonitoring(true); await g.saveSettings({ notify: true }); changed.mockClear();
+    state.list = [extension('a'), extension('b', { permissions: ['cookies'], hostPermissions: ['<all_urls>'] })];
+    await g.lifecycle('installed', state.list[1]);
+    expect(changed).toHaveBeenCalled();
+    expect((await g.status()).lastAttempt).toMatchObject({ status: 'ok' });
+  });
+});
+
+describe('reviews', () => {
+  const risky = (over = {}) => extension('b', { permissions: ['cookies'], hostPermissions: ['<all_urls>'], ...over });
+  it('settle a finding only for the evidence that was seen', async () => {
+    const g = make(); state.list = [risky()]; await g.refresh('manual');
+    const count = async () => (await g.status()).counts.review;
+    expect(await count()).toBeGreaterThan(0);
+    for (const f of await store.findings()) await store.saveReview({ findingId: f.id, status: 'done', note: '', reason: '', acceptedUntil: null, fingerprint: f.finding.fingerprint }, state.now);
+    expect(await count()).toBe(0);
+    state.now = 5000; state.list = [risky({ permissions: ['cookies', 'history', 'debugger'] })]; await g.refresh('manual');
+    expect(await count()).toBeGreaterThan(0);
+  });
+});
+
+describe('access that was not reported for a while', () => {
+  it('a change in it is dated from the last time it was known', async () => {
+    const g = make(); state.list = [extension('a', { permissions: ['tabs'] })]; await g.refresh('manual');
+    state.now = 2000; state.list = [extension('a', { permissions: null, hostPermissions: null, enabled: false })]; await g.refresh('manual');
+    state.now = 3000; state.list = [extension('a', { permissions: ['tabs', 'cookies'] })]; await g.refresh('manual');
+    expect((await store.changes()).find((c) => c.kind === 'permissions_expanded')).toMatchObject({ at: 3000, notBefore: 1000 });
+  });
+  it('is remembered across a new starting point', async () => {
+    const g = make(); state.list = [extension('a', { permissions: ['tabs'] })]; await g.refresh('manual');
+    await store.setMeta('baselineNext', true); state.now = 2000;
+    state.list = [extension('a', { permissions: null, hostPermissions: null })]; await g.refresh('manual');
+    expect((await store.latestSnapshot())?.extensions[0]?.lastKnown).toMatchObject({ permissions: ['tabs'] });
+    expect(await store.changes()).toEqual([]);
+  });
+});

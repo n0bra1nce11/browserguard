@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ChangeKind, Policy, PolicyCondition, ScopeBreadth, Severity } from '../../../shared/types.ts';
 import { BREADTH, CHANGE, SEVERITY } from '../../../shared/words.ts';
-import { Check, Confirm, Empty, Field, FilePicker, Page, saveFile, Select, useAction } from '../../components/parts.tsx';
+import { Check, Confirm, Empty, Field, FilePicker, Notice, Page, saveFile, Select, useAction } from '../../components/parts.tsx';
 import { useApp } from '../context.tsx';
 import { PolicyResults } from './posture.tsx';
 
@@ -24,6 +24,7 @@ export function Policies() {
   const [creating, setCreating] = useState(false);
   const [removing, setRemoving] = useState<Policy | null>(null);
   const action = useAction();
+  const importing = useAction();
   const apply = async (work: () => Promise<unknown>) => { await change(work); await send({ op: 'reassess' }); await reload(); };
   /** The engine checks every policy, whether it comes from the form, the editor or a file. */
   const save = async (text: string) => { const policy = await engine.call<Policy>({ op: 'validate_policy', text }); await apply(() => store.savePolicy(policy)); return policy; };
@@ -31,22 +32,25 @@ export function Policies() {
     {creating && <Create onSave={async (p) => { await save(JSON.stringify(p)); setCreating(false); }} onCancel={() => { setCreating(false); }} />}
     {data.policies.length === 0 ? !creating && <Empty title="No policies yet"><p>For example, you can approve the extensions you have now and get a finding when another one appears.</p></Empty> : <>
       <section><h2>Results</h2><PolicyResults /></section>
-      <section><h2>Your policies</h2>{data.policies.map((p) => <article key={p.id} className="policy"><h3>{p.name}</h3>{p.description && <p>{p.description}</p>}
+      <section><h2>Your policies</h2>{action.result}{data.policies.map((p) => <article key={p.id} className="policy"><h3>{p.name}</h3>{data.policyProblems.filter((x) => x.policyId === p.id).map((x) => <Notice key={x.message} tone="error">This policy is not applied. {x.message}</Notice>)}{p.description && <p>{p.description}</p>}
         <ul className="plain">{p.rules.map((r) => <li key={r.id}>{describe(r.when)}. {SEVERITY[r.severity]}.</li>)}</ul>
         {p.exceptions.length > 0 && <><h4>Exceptions</h4><ul className="plain">{p.exceptions.map((x) => <li key={`${x.extensionId}/${x.ruleId}`}><code>{x.extensionId}</code>: {x.reason} <button type="button" className="quiet" onClick={() => { action.run(async () => { await apply(() => store.savePolicy({ ...p, exceptions: p.exceptions.filter((y) => y !== x) })); return 'Exception removed'; }); }}>Remove exception</button></li>)}</ul></>}
         <div className="actions"><Check label="Active" checked={p.enabled} onChange={(enabled) => { action.run(async () => { await apply(() => store.savePolicy({ ...p, enabled })); return undefined; }); }} />
           <button type="button" onClick={() => { saveFile(`${p.id}.policy.json`, 'application/json', JSON.stringify(p, null, 2)); }}>Export</button><button type="button" onClick={() => { setRemoving(p); }}>Delete policy</button></div>
-        <Editor key={JSON.stringify(p)} policy={p} onSave={save} />
+        <Editor policy={p} onSave={save} />
       </article>)}</section></>}
-    {action.result}
-    <section><h2>Import a policy</h2><FilePicker label="Choose a policy file" accept=".json" onFiles={([file]) => { if (file) action.run(async () => { if (file.size > 262_144) throw new Error('The policy file is too large.'); const p = await save(await file.text()); return `Policy "${p.name}" imported`; }); }} />
-      <p className="muted">A policy with the same identifier is replaced. Policy files hold rules as data and cannot contain code.</p></section>
+    <section><h2>Import a policy</h2><FilePicker label="Choose a policy file" accept=".json" onFiles={([file]) => { if (file) importing.run(async () => { if (file.size > 262_144) throw new Error('The policy file is too large.'); const p = await save(await file.text()); return `Policy "${p.name}" imported`; }); }} />
+      {importing.result}<p className="muted">A policy with the same identifier is replaced. Policy files hold rules as data and cannot contain code.</p></section>
     <Confirm open={removing !== null} title={`Delete "${removing?.name ?? ''}"?`} action="Delete" onClose={() => { setRemoving(null); }} onConfirm={() => { const p = removing; setRemoving(null); if (p) action.run(async () => { await apply(() => store.deletePolicy(p.id)); return 'Policy deleted'; }); }}><p>Its findings become inactive. Export it first if you want to keep it.</p></Confirm>
   </Page>;
 }
 
 function Editor({ policy, onSave }: { policy: Policy; onSave: (text: string) => Promise<Policy> }) {
-  const [text, setText] = useState(() => JSON.stringify(policy, null, 2));
+  const stored = JSON.stringify(policy, null, 2);
+  const [base, setBase] = useState(stored);
+  const [text, setText] = useState(stored);
+  // A change made elsewhere appears here, unless the person has started to edit.
+  if (stored !== base) { setBase(stored); if (text === base) setText(stored); }
   const action = useAction();
   return <details><summary>Edit as JSON</summary><Field label={`Policy text for ${policy.name}`}>{(p) => <textarea {...p} className="code" rows={14} spellCheck={false} value={text} onChange={(e) => { setText(e.target.value); }} />}</Field>
     <div className="actions"><button type="button" disabled={action.busy} onClick={() => { action.run(async () => { await onSave(text); return 'Policy saved'; }); }}>Check and save</button>{action.result}</div></details>;
@@ -76,6 +80,7 @@ function Create({ onSave, onCancel }: { onSave: (p: Policy) => Promise<void>; on
   };
   return <section className="panel"><h2>New policy</h2><form onSubmit={(e) => { e.preventDefault(); action.run(async () => {
     if (!name.trim()) throw new Error('Give the policy a name.');
+    if (type === 'not_approved' && installed.length === 0) throw new Error('Refresh your extension list first, then choose what you approve.');
     if (type === 'permission_denied' && lines(text).length === 0) throw new Error('Name at least one permission.');
     if (type === 'permission_not_expected' && !target) throw new Error('Refresh your extension list first, then choose an extension.');
     if ((type === 'install_type' && types.length === 0) || (type === 'change' && kinds.length === 0)) throw new Error('Choose at least one.');

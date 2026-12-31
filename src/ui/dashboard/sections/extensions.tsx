@@ -20,14 +20,14 @@ export function Extensions({ item }: { item: string | null }) {
     return (list ?? []).filter((e) => (!q || [e.name, e.id, e.description, ...(e.permissions ?? []), ...(e.hostPermissions ?? [])].some((t) => t.toLowerCase().includes(q)))
       && (state === 'all' || (state === 'on') === e.enabled) && (access === 'all' || reach(e, data) === (access === 'none' ? null : access)) && (install === 'all' || e.installType === install)).sort((a, b) => a.name.localeCompare(b.name));
   }, [list, query, state, access, install, data]);
-  if (item !== null) return <Detail id={item} />;
+  if (item !== null) return <Detail key={item} id={item} />;
   return <Page title="Extensions" intro="Everything your browser lists, with the access it reports for each item." actions={<RefreshButton />}>
     {!list ? <NoList /> : <>
       <Freshness />
       <div className="filters">
         <Field label="Search extensions">{(p) => <input {...p} type="search" value={query} onChange={(e) => { setQuery(e.target.value); }} />}</Field>
         <Select label="State" value={state} onChange={setState} options={[['all', 'On and off'], ['on', 'On'], ['off', 'Off']]} />
-        <Select label="Site access" value={access} onChange={setAccess} options={[['all', 'Any'], ['all_sites', BREADTH.all_sites], ['broad_suffix', BREADTH.broad_suffix], ['domain_and_subdomains', BREADTH.domain_and_subdomains], ['single_host', BREADTH.single_host], ['none', 'None reported'], ['unknown', 'Not reported']]} />
+        <Select label="Site access" value={access} onChange={setAccess} options={[['all', 'Any'], ...Object.entries(BREADTH), ['none', 'None reported'], ['unknown', 'Not reported']]} />
         <Select label="Installed" value={install} onChange={setInstall} options={[['all', 'Any way'], ...Object.entries(INSTALL)]} />
       </div>
       {rows.length === 0 ? <Empty title="No extension matches"><p>Change the search or the filters.</p></Empty> : <div className="scroll" tabIndex={0} role="region" aria-label="Extension list"><table>
@@ -80,6 +80,6 @@ function Note({ extension }: { extension: ExtensionRecord }) {
   const action = useAction();
   return <section><h2>Your note</h2>
     <Field label="Your note" hint="Stored on this device. Reports leave notes out unless you include them.">{(p) => <textarea {...p} rows={3} maxLength={4000} value={note} onChange={(e) => { setNote(e.target.value); }} />}</Field>
-    <div className="actions"><button type="button" disabled={action.busy || note === saved} onClick={() => { action.run(async () => { await change(() => store.saveReview({ findingId: noteKey(extension.id), status: 'open', note, reason: '', acceptedUntil: null }, Date.now())); return 'Note saved'; }); }}>Save note</button>{action.result}</div>
+    <div className="actions"><button type="button" disabled={action.busy || note === saved} onClick={() => { action.run(async () => { await change(() => store.saveReview({ findingId: noteKey(extension.id), status: 'open', note, reason: '', acceptedUntil: null, fingerprint: null }, Date.now())); return 'Note saved'; }); }}>Save note</button>{action.result}</div>
   </section>;
 }

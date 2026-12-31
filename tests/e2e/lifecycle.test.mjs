@@ -33,7 +33,7 @@ if (process.env.BG_ONLY !== 'firefox') describe('chromium', () => {
       b = await launchChromium({ profile, keepProfile: true, extensions: [path.join(root, 'dist/chromium'), path.join(root, 'tests/fixtures/extensions/quiet')] });
       try {
         const ui = driver(b, await b.open('dashboard.html')); await ui.go('history'); await ui.see('Quiet Tool');
-        await ui.see('The browser was closed or BrowserGuard was turned off.');
+        await ui.see('The browser was closed or BrowserGuard was turned off for some of this time.');
       } finally { await b.close(); }
     } finally { rmSync(profile, { recursive: true, force: true }); }
   });
@@ -53,7 +53,7 @@ if (process.env.BG_ONLY !== 'chromium') describe('firefox', () => {
       await b.open('dashboard.html'); await ui.go('history'); await ui.see('The browser reported that this item was removed.');
       await b.driver.get('about:blank');
       await b.chrome("const { AddonManager } = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'); const a = await AddonManager.getAddonByID('browserguard@n0bra1nce11.github.io'); await a.disable(); await new Promise((r) => w(r)); await a.enable(); function w(r) { const t = Cc['@mozilla.org/timer;1'].createInstance(Ci.nsITimer); t.initWithCallback(r, 1500, 0); globalThis.keep = t; } return true;");
-      await b.open('dashboard.html'); await ui.go('history'); await ui.see('The browser was closed or BrowserGuard was turned off.');
+      await b.open('dashboard.html'); await ui.go('history'); await ui.see('The browser was closed or BrowserGuard was turned off for some of this time.');
     } finally { await b.close(); }
   });
 });

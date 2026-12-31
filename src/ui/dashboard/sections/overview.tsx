@@ -1,8 +1,9 @@
 import { useState } from 'react';
+import { needsReview } from '../../../shared/review.ts';
 import { CHANGE, NO_PROOF, when } from '../../../shared/words.ts';
 import { Empty, Page, plural, Priority } from '../../components/parts.tsx';
 import { useApp } from '../context.tsx';
-import { extensionLink, Freshness, hasAccess, isSettled, reach, RefreshButton } from './shared.tsx';
+import { extensionLink, Freshness, hasAccess, reach, RefreshButton } from './shared.tsx';
 
 export function Overview() {
   const { data } = useApp();
@@ -11,7 +12,7 @@ export function Overview() {
   const items = snapshot?.extensions.filter((e) => e.type !== 'theme' && !e.isSelf) ?? [];
   const everywhere = items.filter((e) => e.enabled && reach(e, data) === 'all_sites').length;
   const silent = items.filter((e) => reach(e, data) === 'unknown').length;
-  const open = data.findings.filter((f) => f.active && !f.finding.exception && (f.finding.severity === 'high' || f.finding.severity === 'medium') && !isSettled(data.reviews.get(f.id), now));
+  const open = data.findings.filter((f) => needsReview(f, data.reviews.get(f.id), now));
   const rank = { high: 0, medium: 1, low: 2, info: 3 };
   open.sort((a, b) => rank[a.finding.severity] - rank[b.finding.severity] || b.firstSeen - a.firstSeen);
 

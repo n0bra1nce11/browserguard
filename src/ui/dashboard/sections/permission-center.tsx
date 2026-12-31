@@ -48,7 +48,9 @@ function Monitoring() {
   const { data, send, reload, refresh } = useApp();
   const { monitoring, permissions } = data.status;
   const action = useAction();
-  const set = (enabled: boolean) => { action.run(async () => { await send({ op: 'monitoring', enabled }); if (enabled) await refresh(); await reload(); return undefined; }); };
+  const set = (enabled: boolean) => { action.run(async () => { await send({ op: 'monitoring', enabled }); 
+    if (enabled) { const r = await refresh(); if (r.status !== 'ok') throw new Error(`Monitoring is on, but the first check failed. ${r.message}`); }
+    await reload(); return undefined; }); };
   return <section className="permission"><h2>Monitoring is {monitoring.effective ? 'on' : monitoring.enabled ? 'paused' : 'off'}</h2>
     <p>When it is on, BrowserGuard updates the list by itself when an extension is installed, removed, turned on or turned off{usable(permissions.alarms) ? ', and on a schedule' : ''}. It keeps the history on this device. It never watches websites or what you do.</p>
     <p>It cannot see anything while the browser is closed or BrowserGuard is turned off. It shows those periods as gaps in the history.</p>

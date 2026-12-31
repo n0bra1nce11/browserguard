@@ -5,6 +5,8 @@ export class SchemaError extends Error { constructor(path: string, problem: stri
 
 export const str = (max = 1000): Check<string> => (v, p) => { if (typeof v !== 'string' || v.length > max) throw new SchemaError(p, 'expected text'); return v; };
 export const num: Check<number> = (v, p) => { if (typeof v !== 'number' || !Number.isFinite(v)) throw new SchemaError(p, 'expected a number'); return v; };
+/** A point in time that a date can show. */
+export const time: Check<number> = (v, p) => { if (typeof v !== 'number' || !(v >= 0 && v <= 8.64e15)) throw new SchemaError(p, 'expected a time'); return v; };
 export const int: Check<number> = (v, p) => { if (!Number.isSafeInteger(v) || (v as number) < 0) throw new SchemaError(p, 'expected a whole number'); return v as number; };
 export const bool: Check<boolean> = (v, p) => { if (typeof v !== 'boolean') throw new SchemaError(p, 'expected true or false'); return v; };
 export const one = <T extends string>(...options: T[]): Check<T> => (v, p) => { if (!options.includes(v as T)) throw new SchemaError(p, 'unexpected value'); return v as T; };

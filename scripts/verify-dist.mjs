@@ -1,7 +1,7 @@
 // Checks the built (or unpacked release) files, not the sources they came from.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { manifestProblems } from './manifest.mjs';
+import { manifestProblems, marker } from './manifest.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const EXPECTED_FILES = new Set([
@@ -11,13 +11,15 @@ const EXPECTED_FILES = new Set([
 ]);
 // [pattern, reason] applied to every shipped script.
 const FORBIDDEN = [
-  [/\beval\s*\(/, 'eval call'],
+  [/\beval\s*[(,;)\]}]/, 'eval'],
   [/\bnew\s+Function\b|[^\w.$]Function\s*\(\s*["'`]|[=(,:?]\s*Function\s*[;,)]/, 'Function constructor'],
   [/\bimportScripts\b/, 'importScripts'],
   [/\bXMLHttpRequest\b|\bWebSocket\b|\bsendBeacon\b|\bEventSource\b/, 'network primitive'],
   [/\.(setEnabled|uninstall|uninstallSelf|launchApp|installReplacementWebApp)\b/, 'extension control API'],
   [/\b(chrome|browser)\.(cookies|history|tabs|scripting|webRequest|debugger|downloads|proxy|privacy|nativeMessaging)\b/, 'undeclared browser API'],
   [/\b(onMessageExternal|onConnectExternal|connectNative|sendNativeMessage)\b/, 'external messaging'],
+  [/\.(scripting|webRequest|webRequestBlocking|debugger|browsingData|declarativeNetRequest|contentSettings|pageCapture|tabCapture|desktopCapture)\b/, 'undeclared browser API'],
+  [/(https?|wss?):\/\/(?!www\.w3\.org\/|react\.dev\/)/, 'unexpected address'],
   [/sourceMappingURL/, 'source map reference'],
 ];
 
@@ -32,12 +34,14 @@ export function verifyDirectory(dir, target) {
     if (/\/home\/(?!\/)[a-z]/.test(bytes.toString('latin1')) && !f.endsWith('.txt')) problems.push(`${f}: contains a local path`);
     if (f.endsWith('.js')) {
       const text = bytes.toString('utf8');
+      if (!text.startsWith(marker(target)) || text.length < 1000) problems.push(`${f}: not a ${target} build`);
       for (const [pattern, reason] of FORBIDDEN) if (pattern.test(text)) problems.push(`${f}: ${reason}`);
     }
     if (f.endsWith('.html')) {
       const text = bytes.toString('utf8');
       if (/<script(?![^>]*\ssrc=)[^>]*>/i.test(text) || /\son\w+\s*=/i.test(text) || /(src|href)="(https?:)?\/\//i.test(text)) problems.push(`${f}: inline or remote content`);
     }
+    if (f.endsWith('.css') && /@import|url\(\s*["']?\s*(?!data:)[a-z]*:?\/\//i.test(bytes.toString('utf8'))) problems.push(`${f}: remote style`);
     if (f.endsWith('.wasm')) {
       const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map((i) => i.name);
       const bad = imports.filter((n) => !/^__wb(g|indgen)_/.test(n));

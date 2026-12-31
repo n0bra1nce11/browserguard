@@ -23,6 +23,7 @@ export const CHANGE: Record<ChangeKind, string> = {
   version_changed: 'Version changed', permissions_expanded: 'Gained access', permissions_reduced: 'Lost access',
 };
 export const REVIEW: Record<ReviewStatus, string> = { open: 'Open', reviewing: 'In review', accepted_risk: 'Risk accepted', done: 'Done' };
+export const REOPENED = { expired: 'the accepted period has expired', changed: 'the evidence changed after the last review', returned: 'it came back after it was done' } as const;
 export const BREADTH: Record<ScopeBreadth, string> = {
   all_sites: 'Every website', broad_suffix: 'A group of unrelated domains', files: 'Local files', domain_and_subdomains: 'One domain and its subdomains',
   single_host: 'One host', browser_pages: 'Browser pages', local: 'This computer', unrecognized: 'Not understood',
