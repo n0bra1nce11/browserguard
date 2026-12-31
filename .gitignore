@@ -1,0 +1,12 @@
+node_modules/
+target/
+dist/
+release/
+coverage/
+fuzz/artifacts/
+fuzz/corpus/
+fuzz/coverage/
+test-results/
+*.log
+.env*
+.DS_Store

@@ -1,0 +1,47 @@
+{
+  "name": "browserguard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "description": "Local-first browser security and extension intelligence platform",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "wasm": "node scripts/build-wasm.mjs",
+    "build": "node scripts/build.mjs",
+    "package": "node scripts/package.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:rust": "cargo test --workspace --locked",
+    "verify:dist": "node scripts/verify-dist.mjs",
+    "verify:source": "node scripts/verify-source.mjs",
+    "test:e2e": "node --test --test-concurrency=2 --test-timeout=120000 tests/e2e/"
+  },
+  "dependencies": {
+    "cytoscape": "3.35.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "axe-core": "4.14.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "fake-indexeddb": "6.2.9",
+    "fflate": "0.8.4",
+    "happy-dom": "21.0.4",
+    "playwright": "1.66.1",
+    "selenium-webdriver": "4.55.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0",
+    "vitest": "5.1.2"
+  }
+}
