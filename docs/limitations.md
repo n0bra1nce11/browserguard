@@ -6,7 +6,7 @@
 
 **An imported file may differ from the installed version.** BrowserGuard cannot read installed files. An identical identifier is shown as a claim, not as proof.
 
-**Static analysis is incomplete.** Code can be written so that names are built while it runs, or loaded later. No pattern found does not mean that nothing is there. See [Static analysis](static-analysis.md).
+**Static analysis is incomplete.** Code can be written so that names are built while it runs, loaded later, or hidden in a file that does not look like a script. No pattern found does not mean that nothing is there. See [Static analysis](static-analysis.md).
 
 **File signatures are not checked.** A CRX file is unpacked, but BrowserGuard does not verify who signed it.
 
@@ -22,4 +22,4 @@
 
 **Another extension with strong privileges can mislead it.** Debugger access, or software on the computer, can change the browser or BrowserGuard itself.
 
-**Limits for files.** 20 MB for each file, 5,000 entries, 64 MB unpacked, and a time limit for each analysis. Anything skipped is listed in the result.
+**Limits for files.** 20 MB for each file, 5,000 entries, 64 MB unpacked, and a time limit for each analysis. Anything skipped is listed in the result. Scripts and pages over 2 MB are not analyzed.

@@ -40,7 +40,7 @@ const manifest = obj({
 const reference = obj({ category: one('browser_api', 'dynamic_execution', 'remote_code', 'network', 'url_literal', 'obfuscation'), name: str(500), origin: str(500), line: int, column: int, count: int }, ['origin']);
 const packageReport = obj({
   fileName: str(300), format: one('zip', 'crx3', 'manifest'), size: int, sha256: str(64),
-  entries: list(obj({ name: str(2000), size: int, compressedSize: int, fileType: str(40), sha256: nullable(str(64)), issues: names(20), status: one('directory', 'analyzed', 'hashed_only', 'refused', 'over_limit', 'damaged', 'skipped', 'not_reached') }), 10_000),
+  entries: list(obj({ name: str(2000), size: int, compressedSize: int, fileType: str(40), sha256: nullable(str(64)), issues: names(20), status: one('directory', 'analyzed', 'hashed_only', 'no_script', 'refused', 'over_limit', 'damaged', 'skipped', 'not_reached') }), 10_000),
   inflatedBytes: int, manifestPath: nullable(str(2000)), manifest: nullable(manifest),
   scripts: list(obj({ file: str(2000), parsed: bool, minified: bool, references: list(reference, 200), limitations: list(limitation, 20) }), 10_000),
   html: list(obj({ file: str(2000), localScripts: int, inlineScripts: int, eventHandlers: int, remoteScripts: names(100) }), 10_000),

@@ -798,7 +798,7 @@ pub fn package_findings(p: &PackageReport) -> Vec<Finding> {
         }
         let all_parsed = !p.scripts.is_empty()
             && p.scripts.iter().all(|s| s.parsed)
-            && p.entries.iter().all(|e| matches!(e.status, EntryStatus::Analyzed | EntryStatus::Directory));
+            && p.entries.iter().all(|e| matches!(e.status, EntryStatus::Analyzed | EntryStatus::NoScript | EntryStatus::Directory));
         let unused: Vec<&String> = m
             .permissions
             .required

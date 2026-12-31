@@ -38,6 +38,8 @@ pub enum EntryStatus {
     Analyzed,
     /// Hashed, but its content was not fully analyzed.
     HashedOnly,
+    /// Hashed. It is not a page and no script was recognized in it.
+    NoScript,
     /// Not read because of a flagged issue.
     Refused,
     /// Not read because a size limit was reached.
@@ -266,52 +268,87 @@ enum Content {
     Unsure,
 }
 
-/// Browsers run almost any file as a script if a page names it, and a page can name files in
-/// ways that this engine reads differently. So code is recognized by content.
-fn content(name: &str, data: &[u8], limits: &Limits) -> Content {
+/// Names that a script needs to do anything worth reporting.
+fn mentions_code(data: &[u8]) -> bool {
+    const NAMES: [&str; 12] = [
+        "chrome.",
+        "browser.",
+        "chrome[",
+        "browser[",
+        "eval(",
+        "Function(",
+        "fetch(",
+        "importScripts",
+        "XMLHttpRequest",
+        "WebSocket",
+        "sendBeacon",
+        "document.cookie",
+    ];
+    let text: String = String::from_utf8_lossy(data).chars().filter(|c| *c != '\0').collect();
+    NAMES.iter().any(|n| {
+        text.match_indices(n)
+            .any(|(i, _)| !n.ends_with('.') || text.get(i + n.len()..).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_lowercase())))
+    })
+}
+
+/// Text without a UTF-16 mark that is still mostly ASCII when read as UTF-16.
+fn unmarked_wide(data: &[u8]) -> Vec<String> {
+    let units = data.as_chunks::<2>().0;
+    [u16::from_le_bytes, u16::from_be_bytes]
+        .into_iter()
+        .filter_map(|read: fn([u8; 2]) -> u16| {
+            let ascii = units.iter().filter(|u| (9..127).contains(&read(**u))).count();
+            (ascii * 2 > units.len()).then(|| String::from_utf16_lossy(&units.iter().copied().map(read).collect::<Vec<_>>()))
+        })
+        .collect()
+}
+
+/// Browsers run almost any file as a script if something names it, and that can be hidden from
+/// this engine. So code is recognized by content.
+fn content(name: &str, data: &[u8], page: bool, options: &SessionOptions, limits: &Limits) -> Content {
     // Browsers refuse to run files that are served with these types.
-    const MEDIA: [&str; 26] = [
-        "png", "apng", "jpg", "jpeg", "gif", "webp", "ico", "avif", "bmp", "svg", "csv", "mp3", "ogg", "oga", "wav", "flac", "m4a", "aac",
-        "opus", "mp4", "m4v", "webm", "ogv", "mov", "avi", "mpeg",
+    const MEDIA: [&str; 23] = [
+        "png", "apng", "jpg", "jpeg", "gif", "webp", "ico", "avif", "bmp", "svg", "csv", "mp3", "ogg", "oga", "wav", "flac", "m4a", "opus",
+        "mp4", "m4v", "webm", "ogv", "mpeg",
     ];
     let extension = name.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
-    if MEDIA.contains(&extension.as_str()) || serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok() {
+    let json = serde_json::from_slice::<serde::de::IgnoredAny>(data).is_ok();
+    // A JSON object is never a valid script. A JSON text or list can be one.
+    if MEDIA.contains(&extension.as_str()) || (json && data.trim_ascii_start().starts_with(b"{")) {
         return Content::Plain;
     }
-    let small = data.len() <= limits.max_source_bytes;
-    let mut candidates = Vec::new();
+    if options.skip_scripts {
+        return Content::Unsure;
+    }
+    let marked = decode_wide(data).is_some();
+    let mut candidates = if marked { Vec::new() } else { unmarked_wide(data) };
+    if candidates.is_empty() && !marked && is_binary(data) {
+        return Content::Plain;
+    }
+    let mentions = !page && mentions_code(data);
+    let otherwise = if mentions { Content::Unsure } else { Content::Plain };
+    if json || data.len() > limits.max_source_bytes {
+        return otherwise;
+    }
     let (text, sure) = script_text(data);
-    if small && matches!(data, [0, _, ..] | [_, 0, ..]) {
-        let units = data.as_chunks::<2>().0;
-        candidates.push(String::from_utf16_lossy(&units.iter().copied().map(u16::from_le_bytes).collect::<Vec<_>>()));
-        candidates.push(String::from_utf16_lossy(&units.iter().copied().map(u16::from_be_bytes).collect::<Vec<_>>()));
+    if text.contains("<!--") || text.contains("-->") {
+        candidates.push(text.replace("<!--", "//").replace("-->", "//"));
     }
-    let binary = !data.starts_with(&[0xff, 0xfe]) && !data.starts_with(&[0xfe, 0xff]) && is_binary(data);
-    if !binary {
-        if !small {
-            return Content::Unsure;
-        }
-        if text.contains("<!--") || text.contains("-->") {
-            candidates.push(text.replace("<!--", "//").replace("-->", "//"));
-        }
-        candidates.push(text);
-    }
-    let valid = |r: &js::JsReport| r.parsed && !r.limitations.iter().any(|l| l.code == "syntax_errors");
-    let mut unsure = false;
+    candidates.push(text);
     for candidate in candidates {
         let report = js::analyze(&candidate, limits);
-        let codes = |c: &str| report.limitations.iter().any(|l| l.code == c);
-        unsure |= codes("nesting_limit") || (valid(&report) && !sure);
-        let speaks = report.references.iter().any(|r| !matches!(r.category, js::Category::UrlLiteral | js::Category::Obfuscation));
-        if speaks && !codes("syntax_errors") {
+        let has = |c: &str| report.limitations.iter().any(|l| l.code == c);
+        if !report.parsed || has("syntax_errors") {
+            continue;
+        }
+        if !report.references.is_empty() || has("reference_limit") || has("visit_depth_limit") {
             return Content::Code(report);
         }
-        unsure |= speaks;
+        if !sure {
+            return Content::Unsure;
+        }
     }
-    if !binary && !unsure {
-        unsure = other_charsets(data, sure).iter().any(|t| valid(&js::analyze(t, limits)));
-    }
-    if unsure { Content::Unsure } else { Content::Plain }
+    otherwise
 }
 
 /// True if a control character comes before anything that could enclose it in a script.
@@ -325,37 +362,6 @@ fn is_binary(data: &[u8]) -> bool {
         }
     }
     false
-}
-
-/// Other ways to read the bytes: character sets with two bytes for a character can hide a quote
-/// or a backslash, and ISO-2022 drops its escape sequences.
-fn other_charsets(data: &[u8], utf8: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    if data.contains(&0x1b) {
-        let mut text = Vec::with_capacity(data.len());
-        let mut at = 0;
-        while let Some(c) = data.get(at) {
-            if *c == 0x1b {
-                at += 3;
-            } else {
-                text.push(*c);
-                at += 1;
-            }
-        }
-        out.push(String::from_utf8_lossy(&text).into_owned());
-    }
-    if !utf8 {
-        for halfwidth in [false, true] {
-            let mut text = String::with_capacity(data.len());
-            let mut at = 0;
-            while let Some(c) = data.get(at) {
-                text.push(if c.is_ascii() { char::from(*c) } else { '\u{e9}' });
-                at += if c.is_ascii() || (halfwidth && (0xa1..0xe0).contains(c)) { 1 } else { 2 };
-            }
-            out.push(text);
-        }
-    }
-    out
 }
 
 fn choose_manifest(archive: &Archive) -> ManifestChoice {
@@ -558,12 +564,12 @@ impl PackageSession {
         if self.script_names.contains_key(&path) && page.is_none() && entry.file_type != "webassembly" {
             entry.file_type = "javascript";
         }
-        let found = if entry.file_type == "javascript" || self.options.skip_scripts {
+        let found = if entry.file_type == "javascript" {
             Content::Plain
         } else {
             let mut file_limits = limits;
             file_limits.max_references_per_file = limits.max_references_per_file.min(self.references_left);
-            content(&name, &data, &file_limits)
+            content(&name, &data, page.is_some(), &self.options, &file_limits)
         };
         match found {
             Content::Code(report) if page.is_none() => {
@@ -573,6 +579,7 @@ impl PackageSession {
             }
             // A file that is a page and also a script is not described well by one of them.
             Content::Code(_) | Content::Unsure => entry.status = EntryStatus::HashedOnly,
+            Content::Plain if page.is_none() && entry.file_type != "javascript" => entry.status = EntryStatus::NoScript,
             Content::Plain => {}
         }
         if let Some(kind) = page {
@@ -683,7 +690,7 @@ impl PackageSession {
         // A page can load any file as a script, even another page.
         for e in &mut r.entries {
             let named = self.script_names.remove(&e.name.to_lowercase()).is_some();
-            if named && e.status == EntryStatus::Analyzed && !self.whole_scripts.contains(&e.name) {
+            if named && matches!(e.status, EntryStatus::Analyzed | EntryStatus::NoScript) && !self.whole_scripts.contains(&e.name) {
                 e.status = EntryStatus::HashedOnly;
             }
         }
@@ -710,10 +717,15 @@ impl PackageSession {
                 "archive(s) inside the package were not opened.",
             ),
         ];
+        let others = count(EntryStatus::NoScript);
         for (n, code, text) in notes {
             if n > 0 {
                 r.limitations.push(Limitation::new(code, format!("{n} {text}")));
             }
+        }
+        if others > 0 {
+            let text = "file(s) were not recognized as pages or scripts. Only their hashes were recorded.";
+            r.limitations.push(Limitation::new("not_scripts", format!("{others} {text}")));
         }
         if let Some(m) = &r.manifest {
             let names: HashSet<&str> = r.entries.iter().map(|e| e.name.as_str()).collect();
@@ -730,7 +742,7 @@ impl PackageSession {
                 .cloned()
                 .collect();
         }
-        let covered = |s: EntryStatus| matches!(s, EntryStatus::Directory | EntryStatus::Analyzed);
+        let covered = |s: EntryStatus| matches!(s, EntryStatus::Directory | EntryStatus::Analyzed | EntryStatus::NoScript);
         r.complete = r.manifest.as_ref().is_some_and(|m| !m.limitations.iter().any(crate::rules::partial))
             && r.entries.iter().all(|e| covered(e.status) && e.file_type != "archive");
         r.scripts.sort_by(|a, b| a.file.cmp(&b.file));

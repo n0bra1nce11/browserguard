@@ -94,7 +94,7 @@ export interface ManifestReport {
   csp: { allowsEval: boolean; allowsWasm: boolean; allowsInline: boolean; remoteScriptOrigins: string[]; hasSandboxPolicy: boolean } | null;
   updateOrigin: string | null; resourceReferences: string[]; unsupportedKeys: string[]; evidence: Evidence[]; limitations: Limitation[];
 }
-export type EntryStatus = 'directory' | 'analyzed' | 'hashed_only' | 'refused' | 'over_limit' | 'damaged' | 'skipped' | 'not_reached';
+export type EntryStatus = 'directory' | 'analyzed' | 'hashed_only' | 'no_script' | 'refused' | 'over_limit' | 'damaged' | 'skipped' | 'not_reached';
 export interface PackageReport {
   fileName: string; format: 'zip' | 'crx3' | 'manifest'; size: number; sha256: string;
   entries: { name: string; size: number; compressedSize: number; fileType: string; sha256: string | null; issues: string[]; status: EntryStatus }[];
