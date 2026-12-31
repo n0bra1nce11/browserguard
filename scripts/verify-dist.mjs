@@ -12,7 +12,7 @@ const EXPECTED_FILES = new Set([
 // [pattern, reason] applied to every shipped script.
 const FORBIDDEN = [
   [/\beval\s*\(/, 'eval call'],
-  [/\bnew\s+Function\b|[^\w.$]Function\s*\(\s*["'`]/, 'Function constructor'],
+  [/\bnew\s+Function\b|[^\w.$]Function\s*\(\s*["'`]|[=(,:?]\s*Function\s*[;,)]/, 'Function constructor'],
   [/\bimportScripts\b/, 'importScripts'],
   [/\bXMLHttpRequest\b|\bWebSocket\b|\bsendBeacon\b|\bEventSource\b/, 'network primitive'],
   [/\.(setEnabled|uninstall|uninstallSelf|launchApp|installReplacementWebApp)\b/, 'extension control API'],
@@ -25,7 +25,7 @@ export function verifyDirectory(dir, target) {
   const problems = [];
   const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.relative(dir, path.join(f.parentPath, f.name)));
   for (const f of files) if (!EXPECTED_FILES.has(f)) problems.push(`unexpected file: ${f}`);
-  for (const f of ['manifest.json', 'background.js', 'engine.wasm', 'dashboard.html', 'popup.html']) if (!files.includes(f)) problems.push(`missing file: ${f}`);
+  for (const f of [...EXPECTED_FILES].filter((name) => !name.endsWith('.LEGAL.txt'))) if (!files.includes(f)) problems.push(`missing file: ${f}`);
   problems.push(...manifestProblems(JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')), target));
   for (const f of files) {
     const bytes = readFileSync(path.join(dir, f));

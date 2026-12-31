@@ -11,6 +11,7 @@
   "scripts": {
     "wasm": "node scripts/build-wasm.mjs",
     "build": "node scripts/build.mjs",
+    "notices": "node scripts/notices.mjs",
     "package": "node scripts/package.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

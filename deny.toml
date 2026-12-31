@@ -1,0 +1,12 @@
+# Licenses that may be combined with GPL-3.0-only, and sources that dependencies may come from.
+[graph]
+targets = ["wasm32-unknown-unknown"]
+[licenses]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "GPL-3.0-only"]
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
