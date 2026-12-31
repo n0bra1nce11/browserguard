@@ -11,7 +11,7 @@ A Rust engine, compiled to WebAssembly, reads imported files in a separate worke
 5. HTML and SVG files are scanned for script addresses, inline scripts and event handlers. The scanner is not a complete HTML parser. Two rules make up for that. Every `<script` in a page is either read, or the page is marked as only partly read. The same mark is set if browsers could understand a script address in another way. So an ordinary page can be marked too, for example one with a script tag in a comment.
 6. Rules turn the results into findings.
 
-Deeply nested code is refused before it reaches the parser. If the parser still stops, the worker is replaced, the entry is marked as failed, and the rest of the file is analyzed. After repeated failures the file is read once more without its scripts. The result then says that it is incomplete.
+Deeply nested code is refused before it reaches the parser. If the parser still stops, the worker is replaced, the entry is marked as failed, and the rest of the file is analyzed. The same happens to an entry that makes no progress for 10 seconds. After repeated failures the file is read once more without its scripts. The result then says that it is incomplete.
 
 ## What a match means
 

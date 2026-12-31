@@ -55,6 +55,24 @@ describe('engine client', () => {
     expect(FakeWorker.started[0]?.terminated).toBe(true);
     expect(FakeWorker.started[1]?.seen[0]).toMatchObject({ skipScripts: true, skip: [{ index: 0, reason: 'engine_timeout' }] });
   });
+  it('skips only the file that makes no progress, and still reads the other scripts', async () => {
+    const c = client((m, reply, run) => {
+      if (run > 1) { reply({ id: m.id, kind: 'result', value: 'others read' }); return; }
+      reply({ id: m.id, kind: 'progress', processed: 0, total: 9, next: 3 }); reply({ id: m.id, kind: 'progress', processed: 1, total: 9, next: 4 });
+    }, { package: 5000, stall: 20 });
+    expect(await c.analyzePackage(file(), 'a.zip')).toBe('others read');
+    expect(FakeWorker.started[0]?.terminated).toBe(true);
+    expect(FakeWorker.started[1]?.seen[0]).toMatchObject({ skipScripts: false, skip: [{ index: 4, reason: 'engine_timeout' }] });
+  });
+  it('does not stop a package that is large but makes progress', async () => {
+    const c = client((m, reply) => {
+      let n = 0;
+      const step = () => { if (n === 8) reply({ id: m.id, kind: 'result', value: 'done' }); else { reply({ id: m.id, kind: 'progress', processed: n, total: 8, next: n++ }); setTimeout(step, 20); } };
+      step();
+    }, { package: 5000, stall: 100 });
+    expect(await c.analyzePackage(file(), 'a.zip')).toBe('done');
+    expect(FakeWorker.started).toHaveLength(1);
+  });
   it('stops at once when cancelled', async () => {
     const c = client(() => undefined);
     const stop = new AbortController();

@@ -163,6 +163,11 @@ impl Scanner<'_> {
                     self.reset();
                     self.previous = Previous::Open;
                 }
+                // Not allowed here. The parser skips it, and a `/` after it divides.
+                b'\\' | 0..=8 | 14..=31 | 127 => {
+                    self.at += 1;
+                    self.previous = Previous::Operand;
+                }
                 c if is_word(c) => self.word(),
                 _ => self.operator(c),
             }

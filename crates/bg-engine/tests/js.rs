@@ -146,7 +146,16 @@ fn reference_count_is_bounded_and_says_so() {
 #[test]
 fn type_casts_cannot_make_the_parser_repeat_its_work() {
     // The parser reads these as TypeScript, and tries every level twice.
-    for unit in ["x as[[([{[", "x as&[[([{[", "x as A|[[([{[", "x as/**/[[([{[", "x satisfies[[([{["] {
+    for unit in [
+        "x as[[([{[",
+        "x as&[[([{[",
+        "x as A|[[([{[",
+        "x as/**/[[([{[",
+        "x satisfies[[([{[",
+        "x as[[([{[a&\\\\/",
+        "x as[[([{[a\\/",
+        "x as[[([{[a\u{1}/",
+    ] {
         let start = std::time::Instant::now();
         let r = analyze(&unit.repeat(17), &Limits::default());
         assert!(start.elapsed().as_millis() < 1000, "{unit}");

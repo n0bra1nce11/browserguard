@@ -13,17 +13,17 @@ export interface WorkerLike {
 export interface PackageOptions { signal?: AbortSignal; onProgress?: (processed: number, total: number) => void }
 
 const MAX_CRASHES = 3;
-type Outcome = { value: unknown } | { code: string; message: string; entry: number | null };
+type Outcome = { value: unknown } | { code: string; message: string; entry: number | null; stalled?: boolean };
 
 export class EngineClient {
   private worker: WorkerLike | null = null;
   private nextId = 1;
-  private readonly timeouts: { call: number; package: number; grace: number };
+  private readonly timeouts: { call: number; package: number; grace: number; stall: number };
   /** One request at a time, so stopping a worker never loses someone else's request. */
   private tail: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly start: () => WorkerLike, timeouts: { call?: number; package?: number; grace?: number } = {}) {
-    this.timeouts = { call: 15_000, package: PACKAGE_BUDGET_MS, grace: 5_000, ...timeouts };
+  constructor(private readonly start: () => WorkerLike, timeouts: { call?: number; package?: number; grace?: number; stall?: number } = {}) {
+    this.timeouts = { call: 15_000, package: PACKAGE_BUDGET_MS, grace: 5_000, stall: 10_000, ...timeouts };
   }
 
   call<T = unknown>(request: object): Promise<T> {
@@ -48,7 +48,7 @@ export class EngineClient {
         // After too many crashes, one last try leaves all scripts unread and says so in the report.
         if (!crashed || skipScripts) throw new AnalysisError(r.code, r.message);
         if (r.entry !== null) skip.push({ index: r.entry, reason: r.code });
-        if (r.code === 'engine_timeout' || r.entry === null || crashes > MAX_CRASHES) { skipScripts = true; deadline = Math.min(deadline, 10_000); }
+        if ((r.code === 'engine_timeout' && !r.stalled) || r.entry === null || crashes > MAX_CRASHES) { skipScripts = true; deadline = Math.min(deadline, 10_000); }
       }
     });
   }
@@ -68,9 +68,17 @@ export class EngineClient {
       let entry: number | null = null;
       const finish = (outcome: Outcome, replace: boolean) => {
         clearTimeout(timer);
+        clearTimeout(stall);
         options.signal?.removeEventListener('abort', cancel);
         if (replace) this.stop();
         resolve(outcome);
+      };
+      // One file that never ends must not cost the results of all the others.
+      let stall: ReturnType<typeof setTimeout> | undefined;
+      const watch = () => {
+        clearTimeout(stall);
+        if (entry === null) return;
+        stall = setTimeout(() => { finish({ code: 'engine_timeout', message: 'One file took too long.', entry, stalled: true }, true); }, this.timeouts.stall);
       };
       const cancel = () => { finish({ code: 'cancelled', message: 'The analysis was cancelled.', entry: null }, true); };
       const timer = setTimeout(() => { finish({ code: 'engine_timeout', message: 'The analysis took too long and was stopped.', entry }, true); }, timeout);
@@ -80,7 +88,7 @@ export class EngineClient {
       this.worker.onerror = () => { finish({ code: 'engine_trap', message: 'The analysis engine stopped.', entry }, true); };
       this.worker.onmessage = ({ data }) => {
         if (data.id !== request.id) return;
-        if (data.kind === 'progress') { entry = data.next; options.onProgress?.(data.processed, data.total); }
+        if (data.kind === 'progress') { entry = data.next; watch(); options.onProgress?.(data.processed, data.total); }
         else if (data.kind === 'result') finish({ value: data.value }, false);
         else finish({ code: data.code, message: data.message, entry }, data.code === 'engine_trap');
       };
