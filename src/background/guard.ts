@@ -175,7 +175,7 @@ export class Guard {
     const [stale, permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.needsRestart(), adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
     const effective = prefs.monitoring && usable(permissions.management);
     const settled = new Set(reviews.filter((r) => r.status === 'done' || (r.status === 'accepted_risk' && (r.acceptedUntil === null || r.acceptedUntil > now()))).map((r) => r.findingId));
-    const items = snapshot?.extensions.filter((e) => e.type !== 'theme') ?? [];
+    const items = snapshot?.extensions.filter((e) => e.type !== 'theme' && !e.isSelf) ?? [];
     return {
       browser: { family: adapter.family, ...(await adapter.describeBrowser()) },
       permissions, prefs, capabilities: await adapter.capabilities(),

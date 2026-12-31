@@ -33,7 +33,7 @@ function Popup() {
     <h1><img src="icons/icon-32.png" alt="" width="20" height="20" />BrowserGuard</h1>
     {status && <>
       {status.lastAssessment === null ? <p>{access ? 'Refresh the list to make the first assessment.' : 'Extension access is off, so there is no extension list yet.'}</p> : <dl>
-        <div><dt>Extensions</dt><dd>{status.counts.extensions}, {status.counts.enabled} on</dd></div>
+        <div><dt>Other extensions</dt><dd>{status.counts.extensions}, {status.counts.enabled} on</dd></div>
         <div className={status.counts.review > 0 ? 'attention' : ''}><dt>Findings that need your review</dt><dd>{status.counts.review}</dd></div>
         <div><dt>Changes in 7 days</dt><dd>{status.counts.recentChanges}</dd></div>
         <div><dt>Last list</dt><dd>{when(status.lastAssessment)}</dd></div>

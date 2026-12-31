@@ -33,7 +33,7 @@ function Permission({ item }: { item: (typeof ITEMS)[number] }) {
   const state = data.status.permissions[item.id];
   const action = useAction();
   const facts: [string, ReactNode][] = [['Why it is needed', item.why], ['What becomes accessible', item.access], ['What it turns on', item.enables], ['How to take it back', state === 'mandatory' ? 'Your browser does not allow this permission to be optional. Removing BrowserGuard removes it.' : 'Use the button here, or the extension page of your browser.'], ['What still works without it', item.after]];
-  return <section className="permission"><h2>{item.name} is {STATE[state]}</h2>
+  return <section className="permission"><h2>{item.name} {item.id === 'management' ? 'is' : 'are'} {STATE[state]}</h2>
     <dl className="facts">{facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     <div className="actions">
       {/* The browser only shows its question directly after a click, so nothing may be awaited first. */}

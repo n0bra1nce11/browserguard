@@ -4,6 +4,7 @@ import type { EvidenceKind, EvidenceSource, Limitation } from '../../../shared/t
 import { EVIDENCE } from '../../../shared/words.ts';
 import { Empty, Limited, Notice, Page, Select } from '../../components/parts.tsx';
 import { useApp } from '../context.tsx';
+import { columns } from '../graph-layout.ts';
 import { Freshness } from './shared.tsx';
 
 interface GraphNode { id: string; kind: string; label: string; origin: string; detail: string | null }
@@ -80,16 +81,21 @@ function Drawing({ graph, selected, onSelect }: { graph: Graph; selected: string
     // The canvas cannot read CSS variables, so resolved colors are taken from small probes.
     const color = (name: string) => { const probe = document.createElement('i'); probe.className = `probe-${name}`; box.current?.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; };
     const [ink, line, accent, surface, muted] = ['ink', 'line', 'accent', 'surface', 'muted'].map(color) as [string, string, string, string, string];
+    // The list says where each fact comes from. In the drawing those lines would only add clutter.
+    const nodes = graph.nodes.filter((n) => n.kind !== 'evidence_source');
+    const ids = new Set(nodes.map((n) => n.id));
+    const edges = graph.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
+    const spots = columns(nodes, edges);
     const cy = cytoscape({
-      container: box.current, minZoom: 0.2, maxZoom: 3, autoungrabify: false, boxSelectionEnabled: false,
-      elements: [...graph.nodes.map((n) => ({ data: { id: n.id, label: n.label.length > 32 ? `${n.label.slice(0, 31)}…` : n.label, shape: KIND[n.kind]?.[1] ?? 'ellipse', main: n.kind === 'extension' || n.kind === 'package' ? 1 : 0 } })), ...graph.edges.map((e, i) => ({ data: { id: `edge${i}`, source: e.from, target: e.to, style: e.potential ? 'dashed' : 'solid' } }))],
+      container: box.current, minZoom: 0.2, maxZoom: 2, autoungrabify: false, boxSelectionEnabled: false,
+      elements: [...nodes.map((n) => ({ position: { ...(spots.get(n.id) ?? { x: 0, y: 0 }) }, data: { id: n.id, label: n.label.length > 32 ? `${n.label.slice(0, 31)}…` : n.label, shape: KIND[n.kind]?.[1] ?? 'ellipse', main: n.kind === 'extension' || n.kind === 'package' ? 1 : 0 } })), ...edges.map((e, i) => ({ data: { id: `edge${i}`, source: e.from, target: e.to, style: e.potential ? 'dashed' : 'solid' } }))],
       style: [
         { selector: 'node', style: { label: 'data(label)', shape: 'data(shape)' as never, width: 18, height: 18, 'background-color': surface, 'border-width': 1.5, 'border-color': muted, color: ink, 'font-size': 11, 'font-family': 'system-ui, sans-serif', 'text-valign': 'bottom', 'text-margin-y': 4, 'text-background-color': surface, 'text-background-opacity': 0.85, 'text-background-padding': '2px' } },
         { selector: 'node[main = 1]', style: { width: 28, height: 22, 'background-color': accent, 'border-color': accent, 'font-size': 13, 'font-weight': 'bold' } },
         { selector: 'edge', style: { width: 1.2, 'line-color': line, 'target-arrow-color': line, 'target-arrow-shape': 'triangle', 'arrow-scale': 0.8, 'curve-style': 'bezier', 'line-style': 'data(style)' as never } },
         { selector: '.near', style: { 'line-color': accent, 'target-arrow-color': accent, 'border-color': accent, width: 2 } }, { selector: 'node.near', style: { width: 24, height: 24 } }, { selector: '.far', style: { opacity: 0.25 } },
       ],
-      layout: { name: 'cose', animate: false, randomize: true, nodeRepulsion: () => 12_000, idealEdgeLength: () => 90, padding: 24 },
+      layout: { name: 'preset', padding: 28 },
     });
     cy.on('tap', (e) => { onSelect(e.target === cy ? null : (e.target as cytoscape.SingularElementReturnValue).isNode() ? (e.target as cytoscape.NodeSingular).id() : null); });
     view.current = cy;
@@ -104,7 +110,7 @@ function Drawing({ graph, selected, onSelect }: { graph: Graph; selected: string
   const zoom = (by: number) => { const cy = view.current; if (cy) cy.zoom({ level: cy.zoom() * by, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } }); };
   return <figure className="graph-box">
     <div ref={box} className="graph" aria-hidden="true" />
-    <figcaption><ul className="legend">{Object.entries(KIND).filter(([k]) => graph.nodes.some((n) => n.kind === k)).map(([k, [label]]) => <li key={k}><i className={`shape ${k}`} aria-hidden="true" />{label}</li>)}</ul>
+    <figcaption><ul className="legend">{Object.entries(KIND).filter(([k]) => k !== 'evidence_source' && graph.nodes.some((n) => n.kind === k)).map(([k, [label]]) => <li key={k}><i className={`shape is-${k}`} aria-hidden="true" />{label}</li>)}</ul>
       <span className="actions"><button type="button" aria-label="Zoom in" onClick={() => { zoom(1.3); }}>+</button><button type="button" aria-label="Zoom out" onClick={() => { zoom(1 / 1.3); }}>−</button><button type="button" onClick={() => { view.current?.fit(undefined, 24); }}>Fit</button></span></figcaption>
     <p className="muted">The list below holds the same connections in text.</p>
   </figure>;

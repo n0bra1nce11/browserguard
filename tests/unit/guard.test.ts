@@ -41,6 +41,9 @@ describe('assessment', () => {
     await make().refresh('manual');
     expect(await store.changes()).toEqual([]);
     expect((await make().status()).counts.extensions).toBe(1);
+    state.list = [extension('a'), extension('self', { isSelf: true })];
+    await make().refresh('manual');
+    expect((await make().status()).counts.extensions).toBe(1);
   });
   it('records the time window of a change', async () => {
     const g = make();

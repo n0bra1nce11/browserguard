@@ -114,7 +114,7 @@ function workflow(name, launch) {
           for (const f of found.failed ? [found.failed] : found) problems.push(`${theme} ${id} ${f}`);
         }
       }
-      await ui.size(500, 800);
+      await ui.size(b.family === 'chromium' ? 390 : 500, 800);
       for (const id of Object.keys(SECTIONS)) {
         await ui.go(id); await new Promise((r) => { setTimeout(r, 150); });
         const over = await ui.evaluate(() => document.documentElement.scrollWidth - innerWidth);
