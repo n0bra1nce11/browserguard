@@ -1,15 +1,17 @@
 // Collection, monitoring and assessment. Nothing important lives only in memory, because
 // the browser may stop this context at any time.
 import type { BrowserAdapter, LifecycleKind } from '../platform/adapter.ts';
+import type { Settings } from '../shared/messages.ts';
 import { readPrefs } from '../shared/prefs.ts';
-import type { Attempt, Change, ChangeKind, Finding, InventoryResult, PermissionStatus, PolicyResult, Preferences, RefreshSource, SnapshotInput, Status } from '../shared/types.ts';
-import type { ExtensionRecord } from '../shared/types.ts';
+import type { Attempt, Change, ChangeKind, ExtensionRecord, Finding, PermissionStatus, PolicyResult, Preferences, RefreshSource, SnapshotInput, Status } from '../shared/types.ts';
 import type { Store } from '../store/store.ts';
 
 interface Area { get(key: string): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void> }
 export interface GuardDeps {
   adapter: BrowserAdapter; store: Store; local: Area; session: Area;
   engine: (request: object) => Promise<unknown>; now: () => number; changed: () => void;
+  /** Shared with pages, so a restore never overlaps with a refresh. */
+  lock?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 export class GuardError extends Error { constructor(readonly code: string, message: string) { super(message); this.name = 'GuardError'; } }
 
@@ -22,15 +24,28 @@ const usable = (p: PermissionStatus) => p === 'granted' || p === 'mandatory';
 
 export class Guard {
   private tail: Promise<unknown> = Promise.resolve();
+  private prefsTail: Promise<unknown> = Promise.resolve();
   private events: { kind: LifecycleKind; id: string }[] = [];
 
   constructor(private readonly d: GuardDeps) {}
 
   async prefs(): Promise<Preferences> { return readPrefs((await this.d.local.get('prefs')).prefs); }
 
+  private updatePrefs(patch: Partial<Preferences>): Promise<void> {
+    const run = this.prefsTail.then(async () => { await this.d.local.set({ prefs: { ...(await this.prefs()), ...patch } }); });
+    this.prefsTail = run.catch(() => undefined);
+    return run;
+  }
+  async saveSettings(values: Settings): Promise<void> {
+    await this.updatePrefs(values);
+    if ((await this.prefs()).monitoring) await this.schedule();
+    this.d.changed();
+  }
+
   /** Work runs one piece at a time, so two refreshes never compare against the same list. */
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.tail.then(work, work);
+    const locked = () => (this.d.lock ? this.d.lock(work) : work());
+    const run = this.tail.then(locked, locked);
     this.tail = run.catch(() => undefined);
     return run;
   }
@@ -98,8 +113,7 @@ export class Guard {
     const { adapter, store, local, session, now } = this.d;
     const permissions = await adapter.permissionState();
     if (enabled && !usable(permissions.management)) throw new GuardError('permission_missing', 'Turn on extension access first.');
-    const prefs = await this.prefs();
-    await local.set({ prefs: { ...prefs, monitoring: enabled } });
+    await this.updatePrefs({ monitoring: enabled });
     if (enabled) {
       await session.set({ alive: true });
       await local.set({ lastSeen: now() });
@@ -139,7 +153,8 @@ export class Guard {
     else this.d.changed();
   }
 
-  async settingsChanged(): Promise<void> { if ((await this.prefs()).monitoring) await this.schedule(); }
+  /** Runs each time the context starts. It only acts if the browser or the extension was off. */
+  async boot(): Promise<void> { if ((await this.d.session.get('alive')).alive !== true) await this.wake('startup'); }
 
   async status(): Promise<Status> {
     const { adapter, store, now } = this.d;
@@ -168,4 +183,3 @@ function explain(change: Change, events: { kind: LifecycleKind; id: string }[]):
   if (change.kind === 'no_longer_reported') return { ...change, kind: 'removed', source: 'browser_event', confidence: 'high', statement: 'The browser reported that this item was removed.' };
   return { ...change, source: 'browser_event' };
 }
-export type { InventoryResult };

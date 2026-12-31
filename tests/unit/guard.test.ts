@@ -150,3 +150,24 @@ it('falls back to defaults when stored preferences are damaged', async () => {
   local.data.prefs = { monitoring: 'yes', intervalMinutes: -5, theme: '<b>', extra: 1 };
   expect((await make().status()).prefs).toEqual({ monitoring: false, intervalMinutes: 60, notify: false, theme: 'system', retentionDays: 180, maxSnapshots: 100 });
 });
+
+describe('settings', () => {
+  it('two changes at once do not undo each other', async () => {
+    const g = make();
+    await Promise.all([g.saveSettings({ theme: 'dark' }), g.saveSettings({ notify: true }), g.setMonitoring(true)]);
+    expect(await g.prefs()).toMatchObject({ theme: 'dark', notify: true, monitoring: true });
+  });
+  it('holds the data lock while it writes', async () => {
+    const held: string[] = [];
+    const g = new Guard({ adapter, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined, lock: async (work) => { held.push('in'); const v = await work(); held.push('out'); return v; } });
+    await g.refresh('manual');
+    expect(held).toEqual(['in', 'out']);
+  });
+  it('starting again after a stop of the context records the gap once', async () => {
+    const g = make();
+    await g.setMonitoring(true);
+    delete session.data.alive; state.now = 9000;
+    await make().boot(); await make().boot();
+    expect((await store.coverage()).filter((c) => c.kind === 'gap')).toHaveLength(1);
+  });
+});

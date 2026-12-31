@@ -26,7 +26,7 @@ export interface WebExt {
     onAdded: WebExtEvent<[PermissionSet]>;
     onRemoved: WebExtEvent<[PermissionSet]>;
   };
-  storage: { local: { get(keys: string | string[]): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void>; remove(keys: string | string[]): Promise<void> } };
+  storage: { local: { get(keys: string | string[]): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void>; remove(keys: string | string[]): Promise<void> }; session: { get(keys: string | string[]): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void> } };
   management?: {
     getAll(): Promise<unknown[]>;
     getPermissionWarningsById?(id: string): Promise<string[]>;

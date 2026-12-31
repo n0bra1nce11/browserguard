@@ -12,6 +12,10 @@ describe('internal messages', () => {
     expect(parseRequest({ v: 1, op: 'monitoring', enabled: 'yes' })).toBeNull();
     expect(parseRequest({ v: 1, op: 'monitoring', enabled: true })).toEqual({ v: 1, op: 'monitoring', enabled: true });
   });
+  it('accepts only settings with allowed values', () => {
+    expect(parseRequest({ v: 1, op: 'settings', values: { intervalMinutes: 15, notify: true } })).toEqual({ v: 1, op: 'settings', values: { intervalMinutes: 15, notify: true } });
+    for (const values of [{ intervalMinutes: 1 }, { monitoring: true }, { theme: 'x' }, { notify: 'yes' }, null, [], {}]) expect(parseRequest({ v: 1, op: 'settings', values })).toBeNull();
+  });
   it('accepts only its own extension pages', () => {
     const base = 'chrome-extension://self/';
     expect(isTrustedSender({ id: 'self', url: `${base}popup.html` }, 'self', base)).toBe(true);
