@@ -15,6 +15,11 @@ export interface BrowserAdapter {
   request(permission: OptionalPermission): Promise<boolean>;
   revoke(permission: OptionalPermission): Promise<boolean>;
   readInventory(): Promise<InventoryResult>;
+  /**
+   * Chromium builds an API object once per context. A context that looked at `management`
+   * before access was granted keeps a copy without the list and its events until it restarts.
+   */
+  needsRestart(): Promise<boolean>;
   normalize(raw: unknown): ExtensionRecord | null;
   onPermissionsChanged(listener: () => void): void;
   /** Registers lifecycle listeners if the management API is present. Returns whether it did. */
@@ -116,9 +121,12 @@ export function createAdapter(api: WebExt, family: BrowserFamily): BrowserAdapte
     return { status: 'ok', extensions, limitations };
   };
 
+  const needsRestart = async () => (await permissionState()).management === 'granted' && api.management !== undefined && typeof api.management.getAll !== 'function';
+
   return {
     family,
     normalize,
+    needsRestart,
     permissionState,
     readInventory,
     async describeBrowser() {

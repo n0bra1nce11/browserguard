@@ -1,18 +1,17 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
-import { launchChromium, launchFirefox, until } from './harness.mjs';
+import { launchChromium, launchFirefox } from './harness.mjs';
 
 describe('chromium', () => {
   let b;
   before(async () => { b = await launchChromium(); });
   after(async () => { await b?.close(); });
-  it('loads the package and runs the engine in the background and in a worker', async () => {
+  it('answers from the background with no access at first', async () => {
     const page = await b.open('dashboard.html');
-    const bg = JSON.parse(await until(async () => { const t = await page.locator('#background').textContent(); return t !== 'loading' && t; }));
-    assert.equal(bg.ok, true, JSON.stringify(bg));
-    assert.deepEqual(bg.value.permissions, { management: 'not_granted', notifications: 'not_granted', alarms: 'not_granted' });
-    const worker = JSON.parse(await until(async () => { const t = await page.locator('#worker').textContent(); return t !== 'loading' && t; }));
-    assert.equal(worker.ok.rulesetVersion, '1.0.0');
+    const r = await page.evaluate(() => chrome.runtime.sendMessage({ v: 1, op: 'status' }));
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.value.permissions, { management: 'not_granted', notifications: 'not_granted', alarms: 'not_granted' });
+    assert.equal((await page.evaluate(() => chrome.runtime.sendMessage({ v: 1, op: 'eval', code: '1' }))).code, 'bad_request');
     assert.deepEqual(page.problems, []);
     console.log('chromium', b.version);
   });
@@ -31,13 +30,11 @@ describe('firefox', () => {
   let b;
   before(async () => { b = await launchFirefox(); });
   after(async () => { await b?.close(); });
-  it('loads the package and runs the engine in the background and in a worker', async () => {
+  it('answers from the background with no access at first', async () => {
     const d = await b.open('dashboard.html');
-    const text = (id) => until(async () => { const t = await d.executeScript(`return document.getElementById('${id}')?.textContent`); return t && t !== 'loading' && t; });
-    const bg = JSON.parse(await text('background'));
-    assert.equal(bg.ok, true, JSON.stringify(bg));
-    assert.deepEqual(bg.value.permissions, { management: 'not_granted', notifications: 'not_granted', alarms: 'mandatory' });
-    assert.equal(JSON.parse(await text('worker')).ok.rulesetVersion, '1.0.0');
+    const r = await d.executeAsyncScript("const done = arguments[0]; browser.runtime.sendMessage({ v: 1, op: 'status' }).then(done)");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.value.permissions, { management: 'not_granted', notifications: 'not_granted', alarms: 'mandatory' });
     console.log('firefox', b.version);
   });
   it('starts with only its approved permissions', async () => {

@@ -4,6 +4,7 @@ import type { BrowserAdapter, LifecycleKind } from '../platform/adapter.ts';
 import type { Settings } from '../shared/messages.ts';
 import { readPrefs } from '../shared/prefs.ts';
 import type { Attempt, Change, ChangeKind, ExtensionRecord, Finding, PermissionStatus, PolicyResult, Preferences, RefreshSource, SnapshotInput, Status } from '../shared/types.ts';
+import { cleanText } from '../shared/text.ts';
 import type { Store } from '../store/store.ts';
 
 interface Area { get(key: string): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void> }
@@ -15,6 +16,7 @@ export interface GuardDeps {
 }
 export class GuardError extends Error { constructor(readonly code: string, message: string) { super(message); this.name = 'GuardError'; } }
 
+interface LifecycleEvent { kind: LifecycleKind; id: string; at: number }
 const ALARM = 'reconcile';
 const DAY = 86_400_000;
 const CHANGE_WINDOW = 30 * DAY;
@@ -25,7 +27,8 @@ const usable = (p: PermissionStatus) => p === 'granted' || p === 'mandatory';
 export class Guard {
   private tail: Promise<unknown> = Promise.resolve();
   private prefsTail: Promise<unknown> = Promise.resolve();
-  private events: { kind: LifecycleKind; id: string }[] = [];
+  /** Browser events from the last minute that no change has used yet. */
+  private events: LifecycleEvent[] = [];
 
   constructor(private readonly d: GuardDeps) {}
 
@@ -56,8 +59,11 @@ export class Guard {
   private async collect(source: RefreshSource): Promise<Attempt> {
     const { adapter, store, now } = this.d;
     const at = now();
-    const events = this.events;
-    this.events = [];
+    if (await adapter.needsRestart()) {
+      await this.d.session.set({ stale: true });
+      return { at, status: 'api_unavailable', message: 'The browser has not passed the new access to the background service yet. Use the dashboard to refresh.' };
+    }
+    const events = this.events.filter((e) => e.at > at - 60_000);
     const prefs = await this.prefs();
     const inventory = await adapter.readInventory();
     const attempt: Attempt = { at, status: inventory.status, message: inventory.status === 'ok' ? '' : inventory.message };
@@ -76,6 +82,7 @@ export class Guard {
       extensions = diff.extensions;
       changes = diff.changes.map((c) => explain(c, events));
     }
+    this.events = this.events.filter((e) => e.at > at - 60_000 && !changes.some((c) => c.extensionId === e.id));
     const snapshot: SnapshotInput = { at, source, browser: { family: adapter.family, ...(await adapter.describeBrowser()) }, permissions: await adapter.permissionState(), extensions, limitations: inventory.limitations };
     await store.commitRefresh({ snapshot, changes, notBefore: previous?.confirmedAt ?? null });
     const fresh = await this.assess();
@@ -104,8 +111,9 @@ export class Guard {
   /** Handles a browser event. Without monitoring consent it does nothing. */
   async lifecycle(kind: LifecycleKind, raw: unknown): Promise<void> {
     if (!(await this.prefs()).monitoring) return;
-    const id = this.d.adapter.normalize(raw)?.id;
-    if (id !== undefined) this.events.push({ kind, id });
+    // Chromium reports a removal with the identifier alone.
+    const id = typeof raw === 'string' ? cleanText(raw) : this.d.adapter.normalize(raw)?.id;
+    if (id) this.events = [...this.events, { kind, id, at: this.d.now() }].slice(-500);
     await this.refresh('event');
   }
 
@@ -154,18 +162,24 @@ export class Guard {
   }
 
   /** Runs each time the context starts. It only acts if the browser or the extension was off. */
-  async boot(): Promise<void> { if ((await this.d.session.get('alive')).alive !== true) await this.wake('startup'); }
+  async boot(): Promise<void> {
+    const { session, adapter } = this.d;
+    if ((await session.get('alive')).alive !== true) { await this.wake('startup'); return; }
+    if ((await session.get('stale')).stale !== true || (await adapter.needsRestart())) return;
+    await session.set({ stale: false });
+    if ((await this.prefs()).monitoring) await this.refresh('startup');
+  }
 
   async status(): Promise<Status> {
     const { adapter, store, now } = this.d;
-    const [permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
+    const [stale, permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.needsRestart(), adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
     const effective = prefs.monitoring && usable(permissions.management);
     const settled = new Set(reviews.filter((r) => r.status === 'done' || (r.status === 'accepted_risk' && (r.acceptedUntil === null || r.acceptedUntil > now()))).map((r) => r.findingId));
     const items = snapshot?.extensions.filter((e) => e.type !== 'theme') ?? [];
     return {
       browser: { family: adapter.family, ...(await adapter.describeBrowser()) },
       permissions, prefs, capabilities: await adapter.capabilities(),
-      monitoring: { enabled: prefs.monitoring, effective, scheduled: effective && usable(permissions.alarms), since: coverage.find((c) => c.kind === 'monitoring' && c.to === null)?.from ?? null, reason: prefs.monitoring && !effective ? 'permission_missing' : null },
+      monitoring: { enabled: prefs.monitoring, effective, pending: effective && stale, scheduled: effective && usable(permissions.alarms), since: coverage.find((c) => c.kind === 'monitoring' && c.to === null)?.from ?? null, reason: prefs.monitoring && !effective ? 'permission_missing' : null },
       lastAssessment: snapshot?.confirmedAt ?? null,
       lastAttempt: (await store.meta<Attempt>('lastAttempt')) ?? null,
       counts: {
@@ -178,7 +192,7 @@ export class Guard {
 }
 
 /** Adds what a browser event says about a change that the comparison found. */
-function explain(change: Change, events: { kind: LifecycleKind; id: string }[]): Change {
+function explain(change: Change, events: LifecycleEvent[]): Change {
   if (!events.some((e) => e.id === change.extensionId && EVENT_KIND[e.kind] === change.kind)) return change;
   if (change.kind === 'no_longer_reported') return { ...change, kind: 'removed', source: 'browser_event', confidence: 'high', statement: 'The browser reported that this item was removed.' };
   return { ...change, source: 'browser_event' };

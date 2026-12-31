@@ -111,7 +111,7 @@ export interface Attempt { at: number; status: InventoryResult['status']; messag
 export interface Status {
   browser: { family: BrowserFamily; name: string; version: string };
   permissions: PermissionState; capabilities: Capability[]; prefs: Preferences;
-  monitoring: { enabled: boolean; effective: boolean; scheduled: boolean; since: number | null; reason: CoverageReason | null };
+  monitoring: { enabled: boolean; effective: boolean; /** Events start after the background context restarts. */ pending: boolean; scheduled: boolean; since: number | null; reason: CoverageReason | null };
   lastAssessment: number | null; lastAttempt: Attempt | null;
   counts: { extensions: number; enabled: number; review: number; recentChanges: number };
 }

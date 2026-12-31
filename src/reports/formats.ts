@@ -15,8 +15,8 @@ export function csvCell(value: string): string {
 }
 
 export function extensionsCsv(a: Assessment): string {
-  const rows = [['Item', 'Name', 'Version', 'Enabled', 'Type', 'Installation', 'Reported permissions', 'Reported site access']];
-  for (const e of a.extensions) rows.push([e.ref, e.name, e.version, e.enabled ? 'yes' : 'no', e.type, e.installType ?? 'not reported', listed(e.permissions), listed(e.hostPermissions)]);
+  const rows = [['Item', 'Name', 'Version', 'Enabled', 'Type', 'Installation', 'Reported permissions', 'Reported site access', 'Note']];
+  for (const e of a.extensions) rows.push([e.ref, e.name, e.version, e.enabled ? 'yes' : 'no', e.type, e.installType ?? 'not reported', listed(e.permissions), listed(e.hostPermissions), e.note]);
   return `\ufeff${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
 
@@ -40,8 +40,8 @@ export function toMarkdown(a: Assessment): string {
     if (f.reason) out.push(`Reason given: ${m(f.reason)}`, '');
     if (f.note) out.push(`Note: ${m(f.note)}`, '');
   }
-  out.push('## Extensions', '', '| Name | Version | State | Permissions | Site access |', '|---|---|---|---|---|');
-  for (const e of a.extensions) out.push(`| ${m(e.name)} | ${m(e.version)} | ${e.enabled ? 'on' : 'off'} | ${m(listed(e.permissions))} | ${m(listed(e.hostPermissions))} |`);
+  out.push('## Extensions', '', '| Name | Version | State | Permissions | Site access | Note |', '|---|---|---|---|---|---|');
+  for (const e of a.extensions) out.push(`| ${m(e.name)} | ${m(e.version)} | ${e.enabled ? 'on' : 'off'} | ${m(listed(e.permissions))} | ${m(listed(e.hostPermissions))} | ${m(e.note)} |`);
   return `${out.join('\n')}\n`;
 }
 
@@ -50,7 +50,7 @@ const STYLE = 'body{font:16px/1.55 system-ui,sans-serif;max-width:60rem;margin:2
 export function toHtml(a: Assessment): string {
   const h = escapeHtml;
   const findings = a.findings.map((f) => `<article><h3>${h(f.title)}: ${h(f.subject)}</h3><p class="meta">${SEVERITY[f.severity]} · ${NATURE[f.nature][0]} · ${CONFIDENCE[f.confidence]} · ${REVIEW[f.status]}${f.exception ? ' · Policy exception' : ''} · ${h(f.id)}</p><p>${h(f.explanation)}</p><ul>${f.evidence.map((e) => `<li><strong>${EVIDENCE[e.kind][0]}:</strong> ${h(e.statement)}${e.location ? ` <span class="meta">${h(e.location)}</span>` : ''}</li>`).join('')}${f.limitations.map((l) => `<li><strong>Limit:</strong> ${h(l)}</li>`).join('')}</ul><p><strong>Recommended:</strong> ${h(f.recommendation)}</p>${f.reason ? `<p><strong>Reason given:</strong> ${h(f.reason)}</p>` : ''}${f.note ? `<p><strong>Note:</strong> ${h(f.note)}</p>` : ''}</article>`).join('');
-  const rows = a.extensions.map((e) => `<tr><td>${h(e.name)}</td><td>${h(e.version)}</td><td>${e.enabled ? 'On' : 'Off'}</td><td>${h(listed(e.permissions))}</td><td>${h(listed(e.hostPermissions))}</td></tr>`).join('');
+  const rows = a.extensions.map((e) => `<tr><td>${h(e.name)}</td><td>${h(e.version)}</td><td>${e.enabled ? 'On' : 'Off'}</td><td>${h(listed(e.permissions))}</td><td>${h(listed(e.hostPermissions))}</td><td>${h(e.note)}</td></tr>`).join('');
   const changes = a.changes.map((c) => `<tr><td>${iso(c.at)}</td><td>${h(c.name)}</td><td>${CHANGE[c.kind]}</td><td>${h([c.statement, ...c.addedPermissions.map((p) => `+ ${p}`), ...c.addedHosts.map((p) => `+ ${p}`)].join(' '))}</td></tr>`).join('');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width, initial-scale=1"><title>BrowserGuard assessment</title><style>${STYLE}</style></head><body>
@@ -58,7 +58,7 @@ export function toHtml(a: Assessment): string {
 <p class="meta">Created ${iso(a.createdAt)}. Extension list from ${iso(a.collectedAt)}. ${a.browser ? h(`${a.browser.name} ${a.browser.version}`) : ''}</p>
 <p class="note">${NO_PROOF} ${h(hidden(a))}</p>
 <h2>Findings (${a.findings.length})</h2>${findings || '<p>No active findings.</p>'}
-<h2>Extensions (${a.extensions.length})</h2><table><thead><tr><th>Name</th><th>Version</th><th>State</th><th>Permissions</th><th>Site access</th></tr></thead><tbody>${rows}</tbody></table>
+<h2>Extensions (${a.extensions.length})</h2><table><thead><tr><th>Name</th><th>Version</th><th>State</th><th>Permissions</th><th>Site access</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>
 <h2>Changes (${a.changes.length})</h2>${changes ? `<table><thead><tr><th>Noticed</th><th>Name</th><th>Change</th><th>Detail</th></tr></thead><tbody>${changes}</tbody></table>` : '<p>No recorded changes.</p>'}
 <h2>Limits of this assessment</h2><ul>${a.limitations.map((l) => `<li>${h(l.detail)}</li>`).join('')}${a.gaps.map((g) => `<li>Not watched from ${iso(g.from)} to ${g.to === null ? 'now' : iso(g.to)}.</li>`).join('')}</ul>
 </body></html>

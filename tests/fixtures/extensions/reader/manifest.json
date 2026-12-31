@@ -1,0 +1,1 @@
+{ "manifest_version": 3, "name": "Reader Helper", "version": "1.2.0", "description": "Harmless test extension.", "permissions": ["tabs", "storage"], "host_permissions": ["<all_urls>"], "browser_specific_settings": { "gecko": { "id": "reader@test.invalid" } } }

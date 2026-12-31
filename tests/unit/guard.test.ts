@@ -23,7 +23,7 @@ let store: Store;
 const notify = vi.fn(async () => true);
 const alarms: string[] = [];
 const adapter = {
-  family: 'chromium', describeBrowser: async () => ({ name: 'Chromium', version: '1' }), permissionState: async () => state.permissions, capabilities: async () => [],
+  family: 'chromium', describeBrowser: async () => ({ name: 'Chromium', version: '1' }), permissionState: async () => state.permissions, capabilities: async () => [], needsRestart: async () => false,
   readInventory: async () => state.result ?? { status: 'ok', extensions: structuredClone(state.list), limitations: [] }, normalize: (raw: unknown) => raw as ExtensionRecord,
   scheduleAlarm: async (n: string) => { alarms.push(n); return true; }, clearAlarm: async () => { alarms.length = 0; }, notify,
 } as unknown as BrowserAdapter;
@@ -169,5 +169,43 @@ describe('settings', () => {
     delete session.data.alive; state.now = 9000;
     await make().boot(); await make().boot();
     expect((await store.coverage()).filter((c) => c.kind === 'gap')).toHaveLength(1);
+  });
+});
+
+describe('a background context that started before access was granted', () => {
+  const stale = () => new Guard({ adapter: { ...adapter, needsRestart: async () => true, readInventory: async () => ({ status: 'api_unavailable', message: 'x' }) }, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined });
+  it('says that events are pending and does not record a failed refresh', async () => {
+    const g = stale();
+    await g.setMonitoring(true);
+    const s = await g.status();
+    expect(s.monitoring).toMatchObject({ enabled: true, effective: true, pending: true });
+    expect(s.lastAttempt).toBeNull();
+  });
+  it('compares the list as soon as it has restarted', async () => {
+    await make().refresh('manual');
+    await stale().setMonitoring(true);
+    state.list = [extension('a'), extension('b')];
+    await make().boot();
+    expect(await store.changes()).toMatchObject([{ kind: 'installed', extensionId: 'b' }]);
+    expect((await make().status()).monitoring.pending).toBe(false);
+    expect((await store.coverage()).filter((c) => c.kind === 'gap')).toEqual([]);
+  });
+});
+
+describe('removal events', () => {
+  it('accepts the bare identifier that Chromium sends', async () => {
+    const g = new Guard({ adapter: { ...adapter, normalize: () => null }, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined });
+    await g.setMonitoring(true);
+    state.list = [];
+    await g.lifecycle('uninstalled', 'a');
+    expect(await store.changes()).toMatchObject([{ kind: 'removed', source: 'browser_event' }]);
+  });
+  it('remembers an event that arrives before the list changes', async () => {
+    const g = make();
+    await g.setMonitoring(true);
+    await g.lifecycle('uninstalled', extension('a'));
+    state.now += 2000; state.list = [];
+    await g.refresh('manual');
+    expect(await store.changes()).toMatchObject([{ kind: 'removed' }]);
   });
 });

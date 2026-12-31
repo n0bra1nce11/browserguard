@@ -1,3 +1,4 @@
+import { noteKey } from '../shared/access.ts';
 import { bool, int, list, nullable, num, obj, one, SchemaError, str } from '../shared/schema.ts';
 import type { ChangeKind, ChangeRecord, CoverageRecord, FindingRecord, Limitation, Review, ReviewStatus, Snapshot, Evidence, Severity, Nature, Confidence } from '../shared/types.ts';
 
@@ -9,7 +10,7 @@ export interface Assessment {
   browser: { family: string; name: string; version: string } | null;
   includes: { hosts: boolean; identifiers: boolean; notes: boolean };
   limitations: Limitation[];
-  extensions: { ref: string; name: string; version: string; enabled: boolean; type: string; installType: string | null; permissions: string[] | null; hostPermissions: string[] | null }[];
+  extensions: { ref: string; name: string; version: string; enabled: boolean; type: string; installType: string | null; permissions: string[] | null; hostPermissions: string[] | null; note: string }[];
   findings: { id: string; ruleId: string; title: string; severity: Severity; nature: Nature; confidence: Confidence; subject: string; evidence: Evidence[]; limitations: string[]; explanation: string; recommendation: string; firstSeen: number; lastSeen: number; status: ReviewStatus; note: string; reason: string; exception: boolean }[];
   changes: { at: number; notBefore: number | null; kind: ChangeKind; name: string; fromVersion: string | null; toVersion: string | null; statement: string; addedPermissions: string[]; removedPermissions: string[]; addedHosts: string[]; removedHosts: string[] }[];
   gaps: { from: number; to: number | null; reason: string }[];
@@ -47,7 +48,7 @@ export function buildAssessment(input: AssessmentInput, include: Include, create
   return {
     format: ASSESSMENT_FORMAT, createdAt, collectedAt: input.snapshot?.confirmedAt ?? null, browser: input.snapshot?.browser ?? null, includes,
     limitations: input.snapshot?.limitations ?? [{ code: 'no_inventory', detail: 'No extension list was collected.' }],
-    extensions: extensions.map((e) => ({ ref: refOf(e.id), name: e.name, version: e.version, enabled: e.enabled, type: e.type, installType: e.installType, permissions: e.permissions, hostPermissions: e.hostPermissions && hosts(e.hostPermissions) })),
+    extensions: extensions.map((e) => ({ ref: refOf(e.id), name: e.name, version: e.version, enabled: e.enabled, type: e.type, installType: e.installType, permissions: e.permissions, hostPermissions: e.hostPermissions && hosts(e.hostPermissions), note: includes.notes ? reviews.get(noteKey(e.id))?.note ?? '' : '' })),
     findings: input.findings.filter((f) => f.active).map(({ finding: f, firstSeen, lastSeen }) => {
       const review = reviews.get(f.id);
       return {
@@ -69,7 +70,7 @@ const texts = (max = 2000) => list(str(4000), max);
 const schema = obj({
   format: one(ASSESSMENT_FORMAT), createdAt: num, collectedAt: nullable(num), browser: nullable(obj({ family: str(40), name: str(100), version: str(100) })),
   includes: obj({ hosts: bool, identifiers: bool, notes: bool }), limitations: list(obj({ code: str(64), detail: str(1000) }), 100),
-  extensions: list(obj({ ref: str(300), name: str(300), version: str(100), enabled: bool, type: str(100), installType: nullable(str(300)), permissions: nullable(texts()), hostPermissions: nullable(texts()) }), 2000),
+  extensions: list(obj({ ref: str(300), name: str(300), version: str(100), enabled: bool, type: str(100), installType: nullable(str(300)), permissions: nullable(texts()), hostPermissions: nullable(texts()), note: str(4000) }), 2000),
   findings: list(obj({
     id: str(100), ruleId: str(40), title: str(300), severity: one('high', 'medium', 'low', 'info'), nature: one('context_review', 'declared_weakness', 'policy_mismatch', 'change_notice', 'coverage_gap'), confidence: one('low', 'medium', 'high'), subject: str(300),
     evidence: list(obj({ kind: one('observed', 'declared', 'derived', 'indicator', 'unknown', 'conflicting'), source: one('browser_api', 'browser_event', 'manifest_import', 'package_import', 'rule_engine', 'policy'), statement: str(4000), location: str(2000) }, ['location']), 200),

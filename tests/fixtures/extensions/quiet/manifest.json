@@ -1,0 +1,1 @@
+{ "manifest_version": 3, "name": "Quiet Tool", "version": "0.1.0", "description": "Harmless test extension.", "permissions": ["storage"], "browser_specific_settings": { "gecko": { "id": "quiet@test.invalid" } } }

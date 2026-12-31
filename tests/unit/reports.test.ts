@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { type AssessmentInput, buildAssessment, parseAssessment } from '../../src/reports/assessment.ts';
 import { comparisonMarkdown, csvCell, extensionsCsv, toHtml, toMarkdown } from '../../src/reports/formats.ts';
+import { noteKey } from '../../src/shared/access.ts';
 import type { Finding } from '../../src/shared/types.ts';
 import { change, extension, snapshot } from './fixtures.ts';
 
@@ -30,6 +31,14 @@ describe('redaction', () => {
   it('includes them only when asked', () => {
     const text = JSON.stringify(buildAssessment(input(), { hosts: true, identifiers: true, notes: true }, 9));
     for (const secret of ['intranet.secret', ID, 'private note']) expect(text).toContain(secret);
+  });
+  it('includes notes about extensions only when asked', () => {
+    const i = input();
+    i.reviews.push({ findingId: noteKey(ID), status: 'open', note: 'team tool', reason: '', acceptedUntil: null, updatedAt: 1, history: [] });
+    expect(JSON.stringify(buildAssessment(i, {}, 9))).not.toContain('team tool');
+    const a = buildAssessment(i, { notes: true }, 9);
+    for (const text of [toHtml(a), toMarkdown(a), extensionsCsv(a)]) expect(text).toContain('team tool');
+    expect(parseAssessment(JSON.stringify(a))).toEqual(a);
   });
   it('keeps "not reported" apart from "none"', () => {
     const i = input();

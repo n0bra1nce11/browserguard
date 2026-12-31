@@ -76,7 +76,7 @@ const backup = obj({
     }), 20_000),
     coverage: list(obj({ id: int, kind: one('monitoring', 'gap'), from: num, to: nullable(num), reason: one('not_running', 'permission_missing', 'user') }), 5000),
     findings: list(obj({ id: str(100), finding, firstSeen: num, lastSeen: num, active: bool }), 50_000),
-    reviews: list(obj({ findingId: str(100), status: review, note: str(MAX_TEXT), reason: str(MAX_TEXT), acceptedUntil: nullable(num), updatedAt: num, history: list(obj({ at: num, status: review }), 50) }), 50_000),
+    reviews: list(obj({ findingId: str(320), status: review, note: str(MAX_TEXT), reason: str(MAX_TEXT), acceptedUntil: nullable(num), updatedAt: num, history: list(obj({ at: num, status: review }), 50) }), 50_000),
     policies: list(policy, 500),
     packages: list(obj({ sha256: str(64), savedAt: num, report: packageReport, findings: list(finding, 200) }), 500),
   }),

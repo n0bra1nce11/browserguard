@@ -18,7 +18,7 @@ const CHROMIUM = process.env.BG_CHROMIUM ?? '/usr/bin/chromium';
 const FIREFOX = process.env.BG_FIREFOX ?? '/usr/bin/firefox-esr';
 const UUID = 'b0a7c1de-0000-4000-8000-000000000001';
 
-export async function until(check, { timeout = 15_000, label = 'condition' } = {}) {
+export async function until(check, { timeout = Number(process.env.BG_WAIT ?? 15_000), label = 'condition' } = {}) {
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
@@ -45,7 +45,7 @@ export async function launchChromium({ extensions = [path.join(root, 'dist/chrom
   const context = await chromium.launchPersistentContext(profile, {
     executablePath: CHROMIUM, headless: false, viewport: { width: 1280, height: 860 },
     ignoreDefaultArgs: ['--disable-extensions', '--disable-component-extensions-with-background-pages'],
-    args: [`--disable-extensions-except=${extensions.join()}`, `--load-extension=${extensions.join()}`, '--no-first-run', '--ozone-platform=x11', '--enable-unsafe-extension-debugging'],
+    args: [`--load-extension=${extensions.join()}`, '--no-first-run', '--ozone-platform=x11', '--enable-unsafe-extension-debugging'],
     env: { ...process.env, DISPLAY: screen.display },
   });
   const isOurs = async (w) => (await w.evaluate(() => chrome.runtime.getManifest().name).catch(() => '')) === 'BrowserGuard';
@@ -58,6 +58,8 @@ export async function launchChromium({ extensions = [path.join(root, 'dist/chrom
     open: async (page) => { const p = await context.newPage(); p.problems = []; p.on('pageerror', (e) => p.problems.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') p.problems.push(m.text()); }); await p.goto(base + page); return p; },
     /** Presses a key in whichever native dialog has focus. */
     key: async (...keys) => { await run('xdotool', ['key', '--delay', '80', ...keys], { env: { ...process.env, DISPLAY: screen.display } }); },
+    /** Stops the background worker, as the browser does after about 30 idle seconds. */
+    stopBackground: async (page) => { const cdp = await context.newCDPSession(page); await cdp.send('ServiceWorker.enable'); await cdp.send('ServiceWorker.stopAllWorkers'); await cdp.detach(); await sleep(300); },
     screen: screen.display,
     close: async () => { await context.close(); screen.stop(); if (!keepProfile) rmSync(profile, { recursive: true, force: true }); },
   };

@@ -1,0 +1,27 @@
+/* Ink on cool paper with one green. Color never carries meaning alone. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f5f8f7, #0f1715); --surface: light-dark(#ffffff, #16211e); --ink: light-dark(#14211e, #e4ece9); --muted: light-dark(#4b5b57, #a3b5b0);
+  --line: light-dark(#cbd6d2, #30413c); --field: light-dark(#76877f, #6f857e); --accent: light-dark(#0b6353, #62cbb5); --on-accent: light-dark(#ffffff, #0c1614); --wash: light-dark(#e6f0ed, #1c2c28);
+  --high: light-dark(#a3261b, #ff9a8c); --medium: light-dark(#855000, #f0b762); --low: light-dark(#2f5a8a, #97bdec);
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+a { color: var(--accent); text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+h1:focus, main:focus { outline: none; }
+code { font-family: var(--mono); font-size: 0.875em; overflow-wrap: anywhere; }
+.muted, .hint { color: var(--muted); }
+button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.5rem; padding: 0.35rem 0.95rem; border: 1px solid var(--field); border-radius: 4px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 550; text-decoration: none; cursor: pointer; }
+button:hover, .button:hover { border-color: var(--accent); background: var(--wash); }
+button:active, .button:active { transform: translateY(1px); }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
+button.danger { border-color: var(--high); color: var(--high); }
+button:disabled { opacity: 0.55; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
