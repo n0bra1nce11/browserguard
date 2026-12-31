@@ -8,7 +8,9 @@ First compare the SHA-256 value of the file with `SHA256SUMS`:
 sha256sum -c SHA256SUMS
 ```
 
-## Chromium, Chrome, Edge, Brave
+## Chromium
+
+Tested with Chromium only. Other Chromium-based browsers were not tested, see [compatibility](compatibility.md).
 
 1. Unpack `browserguard-1.0.0-chromium.zip` into a folder that you will keep.
 2. Open `chrome://extensions` and turn on **Developer mode**.
