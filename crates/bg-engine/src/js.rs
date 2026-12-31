@@ -81,7 +81,7 @@ const EXTRA_NAMESPACES: [&str; 14] = [
 ];
 const GLOBALS: [&str; 4] = ["window", "self", "globalThis", "top"];
 
-fn known_namespace(name: &str) -> bool {
+pub(crate) fn known_namespace(name: &str) -> bool {
     EXTRA_NAMESPACES.contains(&name) || CATALOGUE.iter().any(|p| p.name.split('.').next() == Some(name))
 }
 

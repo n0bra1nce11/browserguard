@@ -497,3 +497,33 @@ fn files_that_are_not_scripts_say_so() {
     while !s.step().done {}
     assert!(!s.finish().complete);
 }
+
+#[test]
+fn a_web_address_is_not_a_hint_of_code() {
+    let status = |name: &str, text: &str| {
+        let p = package(&[("manifest.json", MANIFEST), (name, text.as_bytes())]);
+        p["report"]["entries"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap()["status"].clone()
+    };
+    for (name, text) in [
+        ("README.md", "Install from https://chrome.google.com/webstore/detail/abc"),
+        ("style.css", "/* https://developer.chrome.com/docs */ a{}"),
+        ("rules.json", r#"[{"requestDomains":["chrome.google.com"]}]"#),
+        ("filters.txt", "||chrome.google.com^$script"),
+    ] {
+        assert_eq!(status(name, text), "no_script", "{name}");
+    }
+    for text in ["( chrome?.cookies", "( chrome.cookies", "( browser . x chrome [ y", "( chrome['cookies'] )("] {
+        assert_eq!(status("a.txt", text), "hashed_only", "{text}");
+    }
+}
+
+#[test]
+fn a_comparison_says_that_code_may_have_moved_out_of_sight() {
+    let read = |files: &[(&str, &[u8])]| serde_json::from_value::<bg_engine::imported::Package>(package(files)["report"].clone()).unwrap();
+    let old = read(&[("manifest.json", MANIFEST), ("a.js", b"eval(x)")]);
+    let moved = read(&[("manifest.json", MANIFEST), ("a.js", b"1"), ("data.bin", b"\x01\x02")]);
+    let gone = read(&[("manifest.json", MANIFEST), ("a.js", b"1")]);
+    let notes = |after| format!("{:?}", bg_engine::imported::compare(&old, after).limitations);
+    assert!(notes(&moved).contains("moved_code"));
+    assert!(!notes(&gone).contains("moved_code"));
+}

@@ -29,7 +29,7 @@ A match says "this name appears at this position". It does not say that the line
 
 A package also holds texts, styles, fonts and data. For these files BrowserGuard records a hash and looks for signs of code. The file list shows them as "No script found", and the result says how many there are. "No script found" is not proof: an author can build a file that only a browser understands as code.
 
-If such a file mentions browser functions or ways to run code, the file is shown as "Partly read" and the package as incomplete. This also happens with ordinary documentation that contains code examples.
+If such a file mentions browser functions or ways to run code, the file is shown as "Not fully read" and the package as incomplete. This also happens with ordinary documentation that contains code examples.
 
 BrowserGuard reads text as UTF-8, or as UTF-16 if the file is marked or clearly written that way. A script that is loaded with another character set can mean something else to the browser.
 

@@ -138,6 +138,16 @@ pub fn compare(before: &Package, after: &Package) -> Comparison {
         limitations
             .push(Limitation::new("files_not_compared", format!("{unknown} file(s) have no hash on one side and could not be compared.")));
     }
+    let references = name_delta(&references(before), &references(after));
+    let scripts: BTreeSet<&str> = after.scripts.iter().map(|s| s.file.as_str()).collect();
+    if !references.removed.is_empty()
+        && delta.added.iter().chain(&delta.changed).any(|f| f != "manifest.json" && !scripts.contains(f.as_str()))
+    {
+        limitations.push(Limitation::new(
+            "moved_code",
+            "Code patterns are gone, but files that were not recognized as scripts are new or changed. The code may have moved there.",
+        ));
+    }
     if before.manifest.is_none() || after.manifest.is_none() {
         limitations
             .push(Limitation::new("manifest_not_compared", "A manifest is missing on one side, so permissions could not be compared."));
@@ -160,7 +170,7 @@ pub fn compare(before: &Package, after: &Package) -> Comparison {
         optional_hosts: hosts(&|m| patterns(&m.hosts.optional)),
         content_script_hosts: hosts(&|m| m.content_scripts.iter().flat_map(|c| patterns(&c.matches)).collect()),
         files: delta,
-        references: name_delta(&references(before), &references(after)),
+        references,
         limitations,
     }
 }

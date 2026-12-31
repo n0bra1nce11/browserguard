@@ -7,7 +7,7 @@ import { useApp } from '../context.tsx';
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const title = (p: SavedPackage) => `${p.report.manifest?.name ?? p.report.fileName} ${p.report.manifest?.version ?? ''}`.trim();
 const CATEGORY: Record<CodeReference['category'], string> = { browser_api: 'Browser functions', dynamic_execution: 'Code created while running', remote_code: 'Code from elsewhere', network: 'Network functions', url_literal: 'Addresses in the code', obfuscation: 'Hard to read code' };
-const STATUS = { directory: 'Folder', analyzed: 'Read', hashed_only: 'Partly read', no_script: 'No script found', refused: 'Refused', over_limit: 'Too large', damaged: 'Damaged', skipped: 'Skipped', not_reached: 'Not reached' } as const;
+const STATUS = { directory: 'Folder', analyzed: 'Read', hashed_only: 'Not fully read', no_script: 'No script found', refused: 'Refused', over_limit: 'Too large', damaged: 'Damaged', skipped: 'Skipped', not_reached: 'Not reached' } as const;
 
 export function Analysis({ item }: { item: string | null }) {
   const { data, store, change, reading } = useApp();

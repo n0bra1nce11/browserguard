@@ -270,25 +270,20 @@ enum Content {
 
 /// Names that a script needs to do anything worth reporting.
 fn mentions_code(data: &[u8]) -> bool {
-    const NAMES: [&str; 12] = [
-        "chrome.",
-        "browser.",
-        "chrome[",
-        "browser[",
-        "eval(",
-        "Function(",
-        "fetch(",
-        "importScripts",
-        "XMLHttpRequest",
-        "WebSocket",
-        "sendBeacon",
-        "document.cookie",
-    ];
+    const NAMES: [&str; 8] =
+        ["eval(", "Function(", "fetch(", "importScripts", "XMLHttpRequest", "WebSocket", "sendBeacon", "document.cookie"];
     let text: String = String::from_utf8_lossy(data).chars().filter(|c| *c != '\0').collect();
-    NAMES.iter().any(|n| {
-        text.match_indices(n)
-            .any(|(i, _)| !n.ends_with('.') || text.get(i + n.len()..).is_some_and(|t| t.starts_with(|c: char| c.is_ascii_lowercase())))
-    })
+    // `chrome.google.com` is an address. `chrome.cookies` is a browser function.
+    let calls = |root: &str| {
+        text.match_indices(root).any(|(i, _)| {
+            let rest = text.get(i + root.len()..).unwrap_or_default().trim_start();
+            let rest = rest.strip_prefix('?').unwrap_or(rest);
+            let member = rest.strip_prefix('.').map(str::trim_start);
+            let name = member.map(|m| m.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default());
+            rest.starts_with('[') || member.is_some_and(|m| m.starts_with('[')) || name.is_some_and(js::known_namespace)
+        })
+    };
+    NAMES.iter().any(|n| text.contains(n)) || calls("chrome") || calls("browser")
 }
 
 /// Text without a UTF-16 mark that is still mostly ASCII when read as UTF-16.

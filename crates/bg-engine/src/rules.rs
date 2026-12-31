@@ -818,7 +818,7 @@ pub fn package_findings(p: &PackageReport) -> Vec<Finding> {
                     EvidenceSource::RuleEngine,
                     format!("Declared, but no direct reference was found: {}.", list(&unused)),
                 )],
-                limitation: "Functions reached through another variable are not recognized, so this can be wrong.",
+                limitation: "Functions reached through another variable, or in a file that was not recognized as a script, are missing here, so this can be wrong.",
                 explanation: "A permission that is not needed adds risk without benefit.",
                 recommendation: "Ask the publisher why the permission is needed.",
                 key: String::new(),
