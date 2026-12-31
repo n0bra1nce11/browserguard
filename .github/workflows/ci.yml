@@ -30,8 +30,9 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run verify:source
-      - run: npm test
       - run: npm run build
+      # After the build, because some tests check the built files.
+      - run: npm test
       - run: npm run verify:dist
       - run: npm run notices -- --check
       - run: npm audit

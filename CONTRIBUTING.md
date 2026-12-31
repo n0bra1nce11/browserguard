@@ -2,7 +2,7 @@
 
 1. Open an issue first for anything larger than a small fix.
 2. Write a failing test, then the change.
-3. Run the checks below. All of them must pass.
+3. Run the checks below in this order. All of them must pass. Some tests check the built files and are skipped without a build.
 
 ```bash
 cargo fmt --all --check
@@ -11,8 +11,8 @@ cargo test --workspace --locked
 npm run wasm
 npm run typecheck
 npm run lint
-npm test
 npm run build
+npm test
 npm run verify:dist
 npm run verify:source
 npm run test:e2e
