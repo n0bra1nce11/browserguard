@@ -51,12 +51,7 @@ pub struct Evidence {
 impl Evidence {
     #[must_use]
     pub fn new(kind: EvidenceKind, source: EvidenceSource, statement: impl Into<String>) -> Self {
-        Self {
-            kind,
-            source,
-            statement: statement.into(),
-            location: None,
-        }
+        Self { kind, source, statement: statement.into(), location: None }
     }
     #[must_use]
     pub fn at(mut self, location: impl Into<String>) -> Self {
@@ -76,10 +71,7 @@ pub struct Limitation {
 impl Limitation {
     #[must_use]
     pub fn new(code: &str, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.to_owned(),
-            detail: detail.into(),
-        }
+        Self { code: code.to_owned(), detail: detail.into() }
     }
 }
 
@@ -92,9 +84,6 @@ pub struct EngineError {
 impl EngineError {
     #[must_use]
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-        }
+        Self { code, message: message.into() }
     }
 }

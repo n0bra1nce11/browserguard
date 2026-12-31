@@ -50,9 +50,7 @@ impl Limits {
         let d = Self::default();
         Self {
             max_input_bytes: self.max_input_bytes.min(2 * d.max_input_bytes),
-            max_total_inflated_bytes: self
-                .max_total_inflated_bytes
-                .min(2 * d.max_total_inflated_bytes),
+            max_total_inflated_bytes: self.max_total_inflated_bytes.min(2 * d.max_total_inflated_bytes),
             max_entry_bytes: self.max_entry_bytes.min(d.max_entry_bytes),
             max_entries: self.max_entries.min(2 * d.max_entries),
             max_source_bytes: self.max_source_bytes.min(2 * d.max_source_bytes),

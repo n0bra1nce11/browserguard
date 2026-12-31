@@ -42,11 +42,7 @@ impl Seed<'_> {
         if self.depth >= self.max {
             return Err(E::custom(DEPTH_MARK));
         }
-        Ok(Seed {
-            depth: self.depth + 1,
-            max: self.max,
-            issues: self.issues,
-        })
+        Ok(Seed { depth: self.depth + 1, max: self.max, issues: self.issues })
     }
 }
 
@@ -156,10 +152,7 @@ pub fn parse_document(text: &str, limits: &Limits) -> Result<Document, EngineErr
     if text.len() > limits.max_manifest_bytes {
         return Err(EngineError::new(
             "json_too_large",
-            format!(
-                "The document is larger than the {} byte limit.",
-                limits.max_manifest_bytes
-            ),
+            format!("The document is larger than the {} byte limit.", limits.max_manifest_bytes),
         ));
     }
     let (text, commented) = strip_comments(text.strip_prefix('\u{feff}').unwrap_or(text));
@@ -168,34 +161,14 @@ pub fn parse_document(text: &str, limits: &Limits) -> Result<Document, EngineErr
         issues.borrow_mut().push(JsonIssue::CommentsPresent);
     }
     let mut de = serde_json::Deserializer::from_str(&text);
-    let seed = Seed {
-        depth: 0,
-        max: limits.max_json_depth,
-        issues: &issues,
-    };
-    let value = seed
-        .deserialize(&mut de)
-        .and_then(|v| de.end().map(|()| v))
-        .map_err(|e| {
-            let message = e.to_string();
-            if message.contains(DEPTH_MARK) || message.contains("recursion limit") {
-                EngineError::new(
-                    "json_too_deep",
-                    format!("Nesting is deeper than {} levels.", limits.max_json_depth),
-                )
-            } else {
-                EngineError::new(
-                    "json_invalid",
-                    format!(
-                        "Not valid JSON at line {}, column {}.",
-                        e.line(),
-                        e.column()
-                    ),
-                )
-            }
-        })?;
-    Ok(Document {
-        value,
-        issues: issues.into_inner(),
-    })
+    let seed = Seed { depth: 0, max: limits.max_json_depth, issues: &issues };
+    let value = seed.deserialize(&mut de).and_then(|v| de.end().map(|()| v)).map_err(|e| {
+        let message = e.to_string();
+        if message.contains(DEPTH_MARK) || message.contains("recursion limit") {
+            EngineError::new("json_too_deep", format!("Nesting is deeper than {} levels.", limits.max_json_depth))
+        } else {
+            EngineError::new("json_invalid", format!("Not valid JSON at line {}, column {}.", e.line(), e.column()))
+        }
+    })?;
+    Ok(Document { value, issues: issues.into_inner() })
 }

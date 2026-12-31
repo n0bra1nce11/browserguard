@@ -41,6 +41,7 @@ name = "bg-wasm"
 version = "1.0.0"
 dependencies = [
  "bg-engine",
+ "serde",
  "serde_json",
  "wasm-bindgen",
 ]

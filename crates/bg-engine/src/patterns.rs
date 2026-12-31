@@ -78,29 +78,12 @@ impl HostScope {
     pub fn parse(raw: &str) -> Self {
         let pattern = label(raw);
         if raw == "<all_urls>" {
-            let parts = Parts {
-                scheme: "<all>".into(),
-                host: Host::Everything,
-                port: None,
-                path: "/*".into(),
-            };
-            return Self {
-                pattern,
-                breadth: ScopeBreadth::AllSites,
-                parts: Some(parts),
-            };
+            let parts = Parts { scheme: "<all>".into(), host: Host::Everything, port: None, path: "/*".into() };
+            return Self { pattern, breadth: ScopeBreadth::AllSites, parts: Some(parts) };
         }
         match parse_parts(raw) {
-            Some(parts) => Self {
-                pattern,
-                breadth: breadth(&parts),
-                parts: Some(parts),
-            },
-            None => Self {
-                pattern,
-                breadth: ScopeBreadth::Unrecognized,
-                parts: None,
-            },
+            Some(parts) => Self { pattern, breadth: breadth(&parts), parts: Some(parts) },
+            None => Self { pattern, breadth: ScopeBreadth::Unrecognized, parts: None },
         }
     }
 
@@ -113,23 +96,13 @@ impl HostScope {
 
 fn parse_parts(raw: &str) -> Option<Parts> {
     let (scheme, rest) = raw.split_once("://")?;
-    if scheme.is_empty()
-        || !(scheme == "*"
-            || scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-'))
-    {
+    if scheme.is_empty() || !(scheme == "*" || scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
         return None;
     }
     let slash = rest.find('/')?;
     let (authority, path) = rest.split_at_checked(slash)?;
     if scheme == "file" {
-        return Some(Parts {
-            scheme: "file".into(),
-            host: Host::None,
-            port: None,
-            path: path.to_owned(),
-        });
+        return Some(Parts { scheme: "file".into(), host: Host::None, port: None, path: path.to_owned() });
     }
     let (host, port) = if authority.starts_with('[') {
         let end = authority.find(']')?;
@@ -160,36 +133,24 @@ fn parse_parts(raw: &str) -> Option<Parts> {
     } else {
         Host::Exact(host)
     };
-    Some(Parts {
-        scheme: scheme.to_lowercase(),
-        host,
-        port: port.map(str::to_owned),
-        path: path.to_owned(),
-    })
+    Some(Parts { scheme: scheme.to_lowercase(), host, port: port.map(str::to_owned), path: path.to_owned() })
 }
 
 fn is_local(host: &str) -> bool {
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host.starts_with("127.")
-        || host == "[::1]"
+    host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") || host == "[::1]"
 }
 
 fn breadth(p: &Parts) -> ScopeBreadth {
     if p.scheme == "file" {
         return ScopeBreadth::Files;
     }
-    if !WEB_SCHEMES.contains(&p.scheme.as_str())
-        && !matches!(p.scheme.as_str(), "ws" | "wss" | "ftp")
-    {
+    if !WEB_SCHEMES.contains(&p.scheme.as_str()) && !matches!(p.scheme.as_str(), "ws" | "wss" | "ftp") {
         return ScopeBreadth::BrowserPages;
     }
     match &p.host {
         Host::Everything | Host::Any => ScopeBreadth::AllSites,
         Host::Suffix(s) if is_local(s) => ScopeBreadth::Local,
-        Host::Suffix(s) if !s.contains('.') || TWO_LABEL_SUFFIXES.contains(&s.as_str()) => {
-            ScopeBreadth::BroadSuffix
-        }
+        Host::Suffix(s) if !s.contains('.') || TWO_LABEL_SUFFIXES.contains(&s.as_str()) => ScopeBreadth::BroadSuffix,
         Host::Suffix(_) => ScopeBreadth::DomainAndSubdomains,
         Host::Exact(h) if is_local(h) => ScopeBreadth::Local,
         Host::Exact(_) => ScopeBreadth::SingleHost,
@@ -208,21 +169,13 @@ pub fn covers(a: &HostScope, b: &HostScope) -> bool {
         return false;
     };
     if pa.host == Host::Everything {
-        return matches!(
-            pb.scheme.as_str(),
-            "*" | "http" | "https" | "file" | "ftp" | "ws" | "wss"
-        );
+        return matches!(pb.scheme.as_str(), "*" | "http" | "https" | "file" | "ftp" | "ws" | "wss");
     }
-    let scheme = pa.scheme == pb.scheme
-        || (pa.scheme == "*" && matches!(pb.scheme.as_str(), "http" | "https"));
+    let scheme = pa.scheme == pb.scheme || (pa.scheme == "*" && matches!(pb.scheme.as_str(), "http" | "https"));
     let host = match (&pa.host, &pb.host) {
         (Host::None, Host::None) => true,
         (Host::Any, Host::Any | Host::Suffix(_) | Host::Exact(_)) => true,
-        (Host::Suffix(x), Host::Suffix(y) | Host::Exact(y)) => {
-            y == x
-                || y.strip_suffix(x.as_str())
-                    .is_some_and(|head| head.ends_with('.'))
-        }
+        (Host::Suffix(x), Host::Suffix(y) | Host::Exact(y)) => y == x || y.strip_suffix(x.as_str()).is_some_and(|head| head.ends_with('.')),
         (Host::Exact(x), Host::Exact(y)) => x == y,
         _ => false,
     };
@@ -235,9 +188,6 @@ pub fn covers(a: &HostScope, b: &HostScope) -> bool {
     };
     let path = pa.path == "/*"
         || pa.path == pb.path
-        || pa
-            .path
-            .strip_suffix('*')
-            .is_some_and(|prefix| !prefix.contains('*') && pb.path.starts_with(prefix));
+        || pa.path.strip_suffix('*').is_some_and(|prefix| !prefix.contains('*') && pb.path.starts_with(prefix));
     scheme && host && port && path
 }

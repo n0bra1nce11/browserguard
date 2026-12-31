@@ -40,31 +40,16 @@ pub fn label(input: &str) -> String {
 /// fragment are dropped because they can hold secrets.
 #[must_use]
 pub fn origin_only(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://").map_or_else(
-        || url.strip_prefix("//").map(|r| ("", r)),
-        |(s, r)| Some((s, r)),
-    )?;
-    if !scheme.is_empty()
-        && !scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "+-.*".contains(c))
-    {
+    let (scheme, rest) = url.split_once("://").map_or_else(|| url.strip_prefix("//").map(|r| ("", r)), |(s, r)| Some((s, r)))?;
+    if !scheme.is_empty() && !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.*".contains(c)) {
         return None;
     }
     let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("");
-    let host = if host.starts_with('[') {
-        host.split_inclusive(']').next().unwrap_or("")
-    } else {
-        host.split(':').next().unwrap_or("")
-    };
+    let host = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
     if host.is_empty() || host.chars().any(char::is_whitespace) {
         return None;
     }
     let host = label(&host.to_lowercase());
-    Some(if scheme.is_empty() {
-        format!("//{host}")
-    } else {
-        format!("{}://{host}", scheme.to_lowercase())
-    })
+    Some(if scheme.is_empty() { format!("//{host}") } else { format!("{}://{host}", scheme.to_lowercase()) })
 }
