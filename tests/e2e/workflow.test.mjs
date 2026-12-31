@@ -56,8 +56,8 @@ function workflow(name, launch) {
     it('explains permissions across extensions', async () => { await ui.go('permissions'); await ui.see('tabs'); await ui.see('Reader Helper'); });
     it('monitors only after consent and records changes', async () => {
       await ui.go('permission-center'); await ui.click('Start monitoring'); await ui.see('Monitoring is on');
-      if (b.family === 'chromium') { // the running worker cannot use access that was granted after it started
-        await ui.see('when that service restarts');
+      await ui.see('when that service restarts'); // listeners from before the grant do not last
+      if (b.family === 'chromium') {
         await b.stopBackground(page); await page.reload(); await ui.see('Monitoring is on'); await ui.gone('when that service restarts');
       }
       installed.quiet = await ext.install('quiet');

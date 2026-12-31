@@ -59,7 +59,13 @@ export async function launchChromium({ extensions = [path.join(root, 'dist/chrom
     /** Presses a key in whichever native dialog has focus. */
     key: async (...keys) => { await run('xdotool', ['key', '--delay', '80', ...keys], { env: { ...process.env, DISPLAY: screen.display } }); },
     /** Stops the background worker, as the browser does after about 30 idle seconds. */
-    stopBackground: async (page) => { const cdp = await context.newCDPSession(page); await cdp.send('ServiceWorker.enable'); await cdp.send('ServiceWorker.stopAllWorkers'); await cdp.detach(); await sleep(300); },
+    stopBackground: async (page) => {
+      const cdp = await context.newCDPSession(page);
+      let stopped = false;
+      cdp.on('ServiceWorker.workerVersionUpdated', (e) => { for (const v of e.versions) if (v.runningStatus === 'stopped') stopped = true; });
+      await cdp.send('ServiceWorker.enable'); await cdp.send('ServiceWorker.stopAllWorkers');
+      await until(() => stopped, { label: 'the worker to stop' }); await cdp.detach();
+    },
     screen: screen.display,
     close: async () => { await context.close(); screen.stop(); if (!keepProfile) rmSync(profile, { recursive: true, force: true }); },
   };

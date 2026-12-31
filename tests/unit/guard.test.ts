@@ -176,22 +176,35 @@ describe('settings', () => {
 });
 
 describe('a background context that started before access was granted', () => {
-  const stale = () => new Guard({ adapter: { ...adapter, needsRestart: async () => true, readInventory: async () => ({ status: 'api_unavailable', message: 'x' }) }, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined });
-  it('says that events are pending and does not record a failed refresh', async () => {
-    const g = stale();
+  const deps = { adapter, engine: async (r: object) => callEngine(r), now: () => state.now, changed: () => undefined };
+  it('says that events are pending when it cannot read the list yet, and records no failure', async () => {
+    const g = new Guard({ ...deps, store, local, session, listening: false, adapter: { ...adapter, needsRestart: async () => true, readInventory: async () => ({ status: 'api_unavailable', message: 'x' }) } });
     await g.setMonitoring(true);
     const s = await g.status();
     expect(s.monitoring).toMatchObject({ enabled: true, effective: true, pending: true });
     expect(s.lastAttempt).toBeNull();
   });
-  it('compares the list as soon as it has restarted', async () => {
-    await make().refresh('manual');
-    await stale().setMonitoring(true);
-    state.list = [extension('a'), extension('b')];
-    await make().boot();
-    expect(await store.changes()).toMatchObject([{ kind: 'installed', extensionId: 'b' }]);
+  it('also says so when the list is readable but events would be lost after a suspension', async () => {
+    const g = new Guard({ ...deps, store, local, session, listening: false });
+    await g.setMonitoring(true);
+    expect((await g.status()).monitoring.pending).toBe(true);
     expect((await make().status()).monitoring.pending).toBe(false);
+  });
+});
+
+describe('every start of the background context', () => {
+  it('compares the list while monitoring is on, after the browser has settled', async () => {
+    await make().setMonitoring(true);
+    const waits: number[] = [];
+    const g = new Guard({ adapter, store, local, session, engine: async (r) => callEngine(r), now: () => state.now, changed: () => undefined, wait: async (ms) => { waits.push(ms); state.list = [extension('a'), extension('b')]; } });
+    await g.boot();
+    expect(waits).toHaveLength(1);
+    expect(await store.changes()).toMatchObject([{ kind: 'installed', extensionId: 'b' }]);
     expect((await store.coverage()).filter((c) => c.kind === 'gap')).toEqual([]);
+  });
+  it('reads nothing while monitoring is off', async () => {
+    await make().boot();
+    expect(await store.latestSnapshot()).toBeNull();
   });
 });
 

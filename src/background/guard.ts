@@ -13,11 +13,15 @@ export interface GuardDeps {
   engine: (request: object) => Promise<unknown>; now: () => number; changed: () => void;
   /** Shared with pages, so a restore never overlaps with a refresh. */
   lock?: <T>(work: () => Promise<T>) => Promise<T>;
+  /** False if event listeners were added after startup. Browsers forget those on suspension. */
+  listening?: boolean;
+  wait?: (milliseconds: number) => Promise<void>;
 }
 export class GuardError extends Error { constructor(readonly code: string, message: string) { super(message); this.name = 'GuardError'; } }
 
 interface LifecycleEvent { kind: LifecycleKind; id: string; at: number }
 const ALARM = 'reconcile';
+const SETTLE = 1500;
 const DAY = 86_400_000;
 const CHANGE_WINDOW = 30 * DAY;
 const MAX_ASSESSED_CHANGES = 1000;
@@ -60,7 +64,6 @@ export class Guard {
     const { adapter, store, now } = this.d;
     const at = now();
     if (await adapter.needsRestart()) {
-      await this.d.session.set({ stale: true });
       return { at, status: 'api_unavailable', message: 'The browser has not passed the new access to the background service yet. Use the dashboard to refresh.' };
     }
     const events = this.events.filter((e) => e.at > at - 60_000);
@@ -141,45 +144,48 @@ export class Guard {
     if (usable((await adapter.permissionState()).alarms)) await adapter.scheduleAlarm(ALARM, (await this.prefs()).intervalMinutes);
   }
 
-  /** Called when the background context starts for a reason that may follow missed events. */
+  /** Handles the timer. */
   async wake(source: 'startup' | 'alarm'): Promise<void> {
     if (!(await this.prefs()).monitoring) return;
-    const { store, session, local, now } = this.d;
-    // Session storage is emptied when the browser closes or this extension is turned off.
-    if ((await session.get('alive')).alive !== true) {
-      const lastSeen = (await local.get('lastSeen')).lastSeen;
-      if (typeof lastSeen === 'number' && lastSeen < now()) await store.addCoverage({ kind: 'gap', from: lastSeen, to: now(), reason: 'not_running' });
-      await session.set({ alive: true });
-      await this.schedule();
-    }
+    await this.noteRestart();
     await this.refresh(source);
   }
 
-  async permissionsChanged(): Promise<void> {
-    const prefs = await this.prefs();
-    if (prefs.monitoring) { await this.schedule(); await this.refresh('permission'); }
-    else this.d.changed();
+  /** Records a gap if the browser or this extension was off. A suspended context is not a gap. */
+  private async noteRestart(): Promise<void> {
+    const { store, session, local, now } = this.d;
+    // Session storage is emptied when the browser closes or this extension is turned off.
+    if ((await session.get('alive')).alive === true) return;
+    await session.set({ alive: true });
+    const lastSeen = (await local.get('lastSeen')).lastSeen;
+    if (typeof lastSeen === 'number' && lastSeen < now()) await store.addCoverage({ kind: 'gap', from: lastSeen, to: now(), reason: 'not_running' });
+    await this.schedule();
   }
 
-  /** Runs each time the context starts. It only acts if the browser or the extension was off. */
+  /** Runs each time the context starts. A start can follow events that nothing received. */
   async boot(): Promise<void> {
-    const { session, adapter } = this.d;
-    if ((await session.get('alive')).alive !== true) { await this.wake('startup'); return; }
-    if ((await session.get('stale')).stale !== true || (await adapter.needsRestart())) return;
-    await session.set({ stale: false });
-    if ((await this.prefs()).monitoring) await this.refresh('startup');
+    if (!(await this.prefs()).monitoring) return;
+    await this.noteRestart();
+    // The event that caused this start goes first, and at browser start the list needs time to fill.
+    await this.d.wait?.(SETTLE);
+    await this.refresh('startup');
+  }
+
+  async permissionsChanged(): Promise<void> {
+    if ((await this.prefs()).monitoring) { await this.schedule(); await this.refresh('permission'); }
+    else this.d.changed();
   }
 
   async status(): Promise<Status> {
     const { adapter, store, now } = this.d;
-    const [stale, permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.needsRestart(), adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
+    const [unreadable, permissions, prefs, snapshot, findings, reviews, changes, coverage] = await Promise.all([adapter.needsRestart(), adapter.permissionState(), this.prefs(), store.latestSnapshot(), store.findings(), store.reviews(), store.changes(), store.coverage()]);
     const effective = prefs.monitoring && usable(permissions.management);
     const settled = new Set(reviews.filter((r) => r.status === 'done' || (r.status === 'accepted_risk' && (r.acceptedUntil === null || r.acceptedUntil > now()))).map((r) => r.findingId));
     const items = snapshot?.extensions.filter((e) => e.type !== 'theme' && !e.isSelf) ?? [];
     return {
       browser: { family: adapter.family, ...(await adapter.describeBrowser()) },
       permissions, prefs, capabilities: await adapter.capabilities(),
-      monitoring: { enabled: prefs.monitoring, effective, pending: effective && stale, scheduled: effective && usable(permissions.alarms), since: coverage.find((c) => c.kind === 'monitoring' && c.to === null)?.from ?? null, reason: prefs.monitoring && !effective ? 'permission_missing' : null },
+      monitoring: { enabled: prefs.monitoring, effective, pending: effective && (unreadable || this.d.listening === false), scheduled: effective && usable(permissions.alarms), since: coverage.find((c) => c.kind === 'monitoring' && c.to === null)?.from ?? null, reason: prefs.monitoring && !effective ? 'permission_missing' : null },
       lastAssessment: snapshot?.confirmedAt ?? null,
       lastAttempt: (await store.meta<Attempt>('lastAttempt')) ?? null,
       counts: {

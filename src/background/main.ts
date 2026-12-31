@@ -11,6 +11,8 @@ import { Guard, GuardError } from './guard.ts';
 const api = webext();
 const adapter = createAdapter(api, __TARGET__);
 
+/** Set once, during startup. Listeners that are added later work only until the next suspension. */
+let listening = false;
 let started: Promise<Guard> | null = null;
 function guard(): Promise<Guard> {
   started ??= (async () => {
@@ -19,7 +21,8 @@ function guard(): Promise<Guard> {
     db.addEventListener('versionchange', () => { started = null; });
     db.addEventListener('close', () => { started = null; });
     return new Guard({
-      adapter, store: new Store(db), local: api.storage.local, session: api.storage.session, now: () => Date.now(), changed: announceChange, lock: withDataLock,
+      adapter, store: new Store(db), local: api.storage.local, session: api.storage.session, now: () => Date.now(), changed: announceChange, lock: withDataLock, listening,
+      wait: (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }),
       engine: async (request) => { await loadEngine(api.runtime.getURL('engine.wasm')); return callEngine(request); },
     });
   })().catch((error: unknown) => { started = null; throw error; });
@@ -28,11 +31,11 @@ function guard(): Promise<Guard> {
 /** Work without a caller. A failure shows up as an old assessment time, never as an empty result. */
 const run = (work: (g: Guard) => Promise<unknown>): void => { guard().then(work).catch(() => undefined); };
 
-const bind = () => {
-  adapter.onLifecycle((kind, raw) => { run((g) => g.lifecycle(kind, raw)); });
+const bind = (): boolean => {
   adapter.onAlarm(() => { run((g) => g.wake('alarm')); });
+  return adapter.onLifecycle((kind, raw) => { run((g) => g.lifecycle(kind, raw)); });
 };
-bind();
+listening = bind();
 adapter.onPermissionsChanged(() => { bind(); run((g) => g.permissionsChanged()); });
 // These two only make sure that this context starts. boot() below does the work.
 api.runtime.onStartup.addListener(() => undefined);

@@ -1,0 +1,1 @@
+{ "manifest_version": 3, "name": "Stranger", "version": "1.0", "description": "Test extension that knocks on BrowserGuard's door.", "permissions": ["storage"], "browser_specific_settings": { "gecko": { "id": "stranger@test.invalid" } } }

@@ -1,0 +1,1 @@
+{ "manifest_version": 3, "name": "<img src=x onerror=alert(1)>", "version": "1.0", "description": "<script>window.pwned=1</script>\u202Egnp.exe", "permissions": [], "browser_specific_settings": { "gecko": { "id": "markup@test.invalid" } } }
