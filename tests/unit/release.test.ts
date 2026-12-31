@@ -20,6 +20,14 @@ describe.skipIf(!existsSync(built))('release files', () => {
     expect(Buffer.compare(Buffer.from(a), Buffer.from(b))).toBe(0);
     expect(Object.keys(unzipSync(a))).toContain('THIRD_PARTY_NOTICES.txt');
   });
+  it('ships the typeface itself, so that no page has to load one', () => {
+    for (const css of ['popup.css', 'dashboard.css']) {
+      const fonts = [...readFileSync(path.join(dir, css), 'utf8').matchAll(/url\(["']?([^"')]+\.woff2)["']?\)/g)].map((m) => m[1] ?? '');
+      expect(fonts.length).toBeGreaterThan(0);
+      for (const f of fonts) expect(existsSync(path.join(dir, f)), f).toBe(true);
+    }
+    expect(readFileSync(path.join(dir, 'THIRD_PARTY_NOTICES.txt'), 'utf8')).toContain('schibsted-grotesk');
+  });
   it.each<[string, () => void, RegExp]>([
     ['an extra file', () => { writeFileSync(path.join(dir, 'notes.md'), 'x'); }, /unexpected file/],
     ['a missing worker', () => { rmSync(path.join(dir, 'engine-worker.js')); }, /missing file/],

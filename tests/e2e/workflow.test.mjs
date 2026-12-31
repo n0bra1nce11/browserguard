@@ -108,7 +108,7 @@ function workflow(name, launch) {
       for (const theme of ['Light', 'Dark']) {
         await ui.go('settings'); await ui.choose('Theme', theme); await until(() => ui.evaluate((t) => document.documentElement.dataset.theme === t, theme.toLowerCase()));
         for (const [id, title] of Object.entries(SECTIONS)) {
-          await ui.go(id); await until(() => ui.evaluate((t) => document.querySelector('h1')?.textContent === t, title), { label: title });
+          await ui.go(id); await until(() => ui.evaluate((t) => document.title === `${t} · BrowserGuard` && document.querySelector('h1') !== null, title), { label: title });
           if (b.family === 'chromium') await page.evaluate(axe); else await page.executeScript(axe);
           const found = await ui.evaluate(async () => (await window.axe.run(document, { resultTypes: ['violations'] })).violations.map((v) => `${v.id}: ${v.nodes.slice(0, 3).map((n) => `${n.target} ${n.any[0]?.message ?? ''}`).join(' | ')}`));
           for (const f of found.failed ? [found.failed] : found) problems.push(`${theme} ${id} ${f}`);

@@ -13,7 +13,7 @@ const licenseOf = (dir) => {
 // Published without a license file. The text comes from the project's own repository.
 const project = (name) => (name.startsWith('oxc_') ? readFileSync(path.join(root, 'licenses/oxc.txt'), 'utf8').trim() : '');
 const parts = [];
-for (const name of ['cytoscape', 'react', 'react-dom', 'scheduler']) {
+for (const name of ['@fontsource-variable/schibsted-grotesk', 'cytoscape', 'react', 'react-dom', 'scheduler']) {
   const dir = path.join(root, 'node_modules', name);
   const p = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
   parts.push({ name, version: p.version, license: p.license, text: licenseOf(dir) });

@@ -18,7 +18,15 @@ function suite(name, launch) {
   describe(name, () => {
     let b; let ui; let page; const ids = {};
     const heading = (text) => until(() => ui.evaluate((t) => document.querySelector('h1')?.textContent === t, text), { label: `heading "${text}"` });
+    const overview = () => until(() => ui.evaluate(() => document.title.startsWith('Overview') && /every website$/.test(document.querySelector('h1')?.textContent ?? '')), { label: 'the overview' });
     const value = (field) => until(() => ui.has('field', field)).then(() => ui.evaluate((f) => [...document.querySelectorAll('input,select,textarea')].find((e) => [...(e.labels ?? [])].some((l) => l.textContent.trim() === f)).value, field));
+    const sameCount = async () => {
+      await ui.go('overview'); await overview();
+      const [, number] = /(\d+|Nothing) (?:findings? )?needs? your review/.exec((await ui.text()).replace(/\s+/g, ' ')) ?? [];
+      await ui.go('findings'); await heading('Findings');
+      assert.equal(await ui.evaluate(() => document.querySelectorAll('.findings li').length), number === 'Nothing' ? 0 : Number(number));
+      return number;
+    };
     before(async () => {
       b = await launch(); const ext = await manage(b);
       ids.reader = await ext.install('reader'); ids.quiet = await ext.install('quiet');
@@ -33,6 +41,7 @@ function suite(name, launch) {
     });
     it('shows the list after a refresh', async () => {
       await ui.go('extensions'); await ui.click('Refresh list'); await ui.see('Reader Helper');
+      assert.equal(await sameCount(), '1');
     });
     it('moves the focus to the heading of a new section', async () => {
       await ui.go('findings'); await heading('Findings');
@@ -57,7 +66,7 @@ function suite(name, launch) {
       await ui.see('Recommended'); await ui.choose('Review status', 'Risk accepted'); await ui.fill('Reason for accepting', 'known');
       await setDay(day(-2)); await ui.click('Save review'); await ui.see('not over yet');
       await setDay(day(3)); await ui.click('Save review'); await ui.see('Review saved');
-      const at = await ui.evaluate(() => location.hash.slice(2)); await ui.go('overview'); await heading('Overview'); await ui.go(at); await ui.see('Recommended');
+      const at = await ui.evaluate(() => location.hash.slice(2)); await ui.go('overview'); await overview(); await ui.go(at); await ui.see('Recommended');
       assert.equal(await ui.evaluate(() => document.querySelector('input[type=date]').value), day(3));
     });
     it('a policy editor keeps wrong text and confirms a saved one', async () => {
@@ -74,7 +83,7 @@ function suite(name, launch) {
     });
     it('remembers a failed file while the person is elsewhere, and confirms a deletion', async () => {
       await ui.go('analysis'); await ui.file('Choose package or manifest files', broken); await ui.see('could not be analyzed');
-      await ui.go('overview'); await heading('Overview'); await ui.go('analysis'); await ui.see('could not be analyzed');
+      await ui.go('overview'); await overview(); await ui.go('analysis'); await ui.see('could not be analyzed');
       await ui.file('Choose package or manifest files', sample); await ui.click('Sample 1'); await ui.click('Delete this analysis'); await ui.click('Delete');
       await ui.see('Analysis deleted');
     });
@@ -87,11 +96,15 @@ function suite(name, launch) {
       const options = await ui.evaluate(() => [...document.querySelectorAll('select')].flatMap((s) => [...s.options].map((o) => o.textContent)));
       for (const o of ['Local files', 'This computer', 'Not understood']) assert.ok(options.includes(o), o);
     });
-    it('counts what needs a review the same way everywhere', async () => {
-      await ui.go('overview'); await heading('Overview');
-      const stated = Number(/(\d+) findings? needs? your review/.exec((await ui.text()).replace(/\s+/g, ' '))?.[1]);
-      await ui.go('findings'); await heading('Findings');
-      assert.equal(await ui.evaluate(() => document.querySelectorAll('.findings li').length), stated);
+    it('counts what needs a review the same way everywhere', async () => { await sameCount(); });
+    it('the map leads to an extension by keyboard, and its list names every ring', async () => {
+      await ui.go('overview'); await overview(); await ui.see('1 extension can reach every website');
+      const at = await ui.evaluate(() => { const a = document.querySelector('.map svg a[aria-label^="Reader Helper"]'); a.focus(); return document.activeElement === a && a.getAttribute('href'); });
+      assert.equal(at, `#/extensions/${encodeURIComponent(ids.reader)}`);
+      const rows = await ui.evaluate(() => [...document.querySelectorAll('.reach summary')].map((s) => s.textContent));
+      assert.deepEqual(rows, ['Every website1', 'Some sites or files0', 'No website reported1']);
+      if (b.family === 'chromium') await page.keyboard.press('Enter'); else await page.switchTo().activeElement().sendKeys('\uE007');
+      await heading('Reader Helper');
     });
     if (name === 'firefox') it('refuses to work on the separate data of a container tab', async () => {
       const [first] = await b.driver.getAllWindowHandles();

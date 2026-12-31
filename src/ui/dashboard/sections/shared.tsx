@@ -3,9 +3,10 @@ import { useApp } from '../context.tsx';
 import type { ExtensionRecord, ScopeBreadth } from '../../../shared/types.ts';
 import { widest } from '../../../shared/access.ts';
 import { BREADTH, when } from '../../../shared/words.ts';
+import { Icon } from '../../components/icon.tsx';
 import { Empty, Notice, useAction } from '../../components/parts.tsx';
 
-export const extensionLink = (id: string) => `#/extensions/${encodeURIComponent(id)}`;
+export { extensionLink } from '../links.ts';
 export const usable = (s: string) => s === 'granted' || s === 'mandatory';
 export const hasAccess = (data: Data) => usable(data.status.permissions.management);
 export const reach = (e: ExtensionRecord, data: Data): ScopeBreadth | null | 'unknown' => (e.hostPermissions === null ? 'unknown' : widest(e.hostPermissions, data.access.hosts));
@@ -17,7 +18,7 @@ export function RefreshButton() {
   if (!hasAccess(data)) return <a className="button" href="#/permission-center">Open permission center</a>;
   return <>{action.result}<button type="button" className="primary" disabled={action.busy} onClick={() => {
     action.run(async () => { const r = await refresh(); if (r.status !== 'ok') throw new Error(r.message); return 'List refreshed'; });
-  }}>Refresh list</button></>;
+  }}><Icon name="refresh" />Refresh list</button></>;
 }
 /** Says how current the list is. Stored data stays readable without access, but never looks live. */
 export function Freshness() {

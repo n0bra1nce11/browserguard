@@ -41,7 +41,7 @@ for (const target of ['chromium', 'firefox']) {
     banner: { js: marker(target) },
     define: { __TARGET__: JSON.stringify(target), 'process.env.NODE_ENV': '"production"' },
   });
-  await build({ absWorkingDir: root, entryPoints: { popup: 'src/ui/popup/popup.css', dashboard: 'src/ui/dashboard/dashboard.css' }, outdir: out, bundle: true, minify: true, logLevel: 'warning' });
+  await build({ absWorkingDir: root, entryPoints: { popup: 'src/ui/popup/popup.css', dashboard: 'src/ui/dashboard/dashboard.css' }, outdir: out, bundle: true, minify: true, logLevel: 'warning', loader: { '.woff2': 'file' }, assetNames: 'fonts/[name]' });
   copyFileSync(path.join(wasm, 'engine_bg.wasm'), path.join(out, 'engine.wasm'));
   for (const f of ['LICENSE', 'THIRD_PARTY_NOTICES.txt']) copyFileSync(path.join(root, f), path.join(out, f));
   for (const f of readdirSync(path.join(root, 'static'))) if (f.endsWith('.html')) copyFileSync(path.join(root, 'static', f), path.join(out, f));

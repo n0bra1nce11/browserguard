@@ -4,7 +4,7 @@ BrowserGuard helps you understand the extensions in your browser: what each one 
 
 It runs in Chromium-based browsers (130 or later) and Firefox (140 or later).
 
-![Overview with a summary of installed extensions](docs/images/overview.png)
+![Overview with a map of extensions by site access](docs/images/overview.png)
 
 ## What it does
 

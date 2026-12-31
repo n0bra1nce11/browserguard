@@ -1,5 +1,6 @@
 import { type ComponentType, StrictMode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Icon, type IconName } from '../components/icon.tsx';
 import { Boundary, Notice } from '../components/parts.tsx';
 import { AppProvider, useApp } from './context.tsx';
 import { Access } from './sections/access.tsx';
@@ -16,7 +17,7 @@ import { Reports } from './sections/reports.tsx';
 import { Settings } from './sections/settings.tsx';
 
 export type Section = ComponentType<{ item: string | null }>;
-const GROUPS: [group: string, sections: [id: string, title: string, view: Section][]][] = [
+const GROUPS: [group: string, sections: [id: IconName, title: string, view: Section][]][] = [
   ['Installed', [['overview', 'Overview', Overview], ['extensions', 'Extensions', Extensions], ['permissions', 'Permissions', Permissions], ['access', 'Access relationships', Access]]],
   ['Files', [['analysis', 'Manifest and package analysis', Analysis]]],
   ['Review', [['findings', 'Findings', Findings], ['history', 'History', History], ['policies', 'Policies', Policies], ['posture', 'Browser security posture', Posture], ['reports', 'Reports', Reports]]],
@@ -24,11 +25,12 @@ const GROUPS: [group: string, sections: [id: string, title: string, view: Sectio
 ];
 const ALL = GROUPS.flatMap(([, s]) => s);
 
-function parseRoute(hash: string): { id: string; item: string | null } {
+function parseRoute(hash: string): { id: IconName; item: string | null } {
   const [id = '', item] = hash.replace(/^#\//, '').split('/');
   let decoded: string | null = null;
   try { decoded = item ? decodeURIComponent(item) : null; } catch { /* a damaged link opens the section itself */ }
-  return ALL.some(([known]) => known === id) ? { id, item: decoded } : { id: 'overview', item: null };
+  const known = ALL.find(([k]) => k === id)?.[0];
+  return known ? { id: known, item: decoded } : { id: 'overview', item: null };
 }
 
 function Shell() {
@@ -60,9 +62,9 @@ function Shell() {
   return <div className="shell">
     <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
     <nav aria-label="Sections">
-      <p className="brand"><img src="icons/icon-32.png" alt="" width="24" height="24" />BrowserGuard</p>
+      <p className="brand"><img src="icons/icon-32.png" alt="" width="28" height="28" />BrowserGuard</p>
       {GROUPS.map(([group, sections]) => <div key={group} className="group"><p>{group}</p><ul>{sections.map(([id, title]) => (
-        <li key={id}><a href={`#/${id}`} aria-current={id === route.id ? 'page' : undefined}>{title}{id === 'findings' && data.status.counts.review > 0 && <span className="count" aria-label={`, ${data.status.counts.review} need review`}>{data.status.counts.review}</span>}</a></li>
+        <li key={id}><a href={`#/${id}`} aria-current={id === route.id ? 'page' : undefined}><Icon name={id} /><span>{title}</span>{id === 'findings' && data.status.counts.review > 0 && <span className="count" aria-label={`, ${data.status.counts.review} need review`}>{data.status.counts.review}</span>}</a></li>
       ))}</ul></div>)}
     </nav>
     <main id="main" tabIndex={-1}>{problem && <Notice tone="error">The newest data could not be read, so this page may be out of date. {problem}</Notice>}

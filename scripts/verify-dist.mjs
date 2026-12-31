@@ -8,6 +8,7 @@ const EXPECTED_FILES = new Set([
   'LICENSE', 'manifest.json', 'background.js', 'engine-worker.js', 'popup.js', 'dashboard.js', 'popup.html', 'dashboard.html', 'popup.css', 'dashboard.css', 'engine.wasm',
   'popup.js.LEGAL.txt', 'dashboard.js.LEGAL.txt', 'THIRD_PARTY_NOTICES.txt',
   'icons/icon-16.png', 'icons/icon-32.png', 'icons/icon-48.png', 'icons/icon-128.png',
+  'fonts/schibsted-grotesk-latin-wght-normal.woff2', 'fonts/schibsted-grotesk-latin-ext-wght-normal.woff2',
 ]);
 // [pattern, reason] applied to every shipped script.
 const FORBIDDEN = [

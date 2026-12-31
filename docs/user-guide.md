@@ -8,6 +8,8 @@
 
 The first list is the starting point. Later lists are compared with it.
 
+**Overview** shows a map of your extensions. The closer to the center, the wider the site access that the browser reports. An outer circle around a dot marks an extension that needs your review. A crowded ring shows a few names and a number for the rest. The list below the map holds every extension, and also those that are turned off or whose access is unknown. In a narrow window you see only the list.
+
 ## Understand an extension
 
 Open **Extensions** and choose a name. You see its site access, each permission with an explanation, findings, changes and your note. **Access relationships** shows the same as a drawing. Dashed lines show what could be reached.

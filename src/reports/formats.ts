@@ -54,7 +54,7 @@ export function toMarkdown(a: Assessment): string {
   return `${out.join('\n')}\n`;
 }
 
-const STYLE = 'body{font:16px/1.55 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1.25rem;color:#14211e;background:#fff}h1{font-size:1.75rem}h2{margin-top:2.5rem;border-bottom:1px solid #cfd8d5;padding-bottom:.3rem}article{border-top:1px solid #cfd8d5;padding:.75rem 0;break-inside:avoid}h3{margin:.25rem 0}table{border-collapse:collapse;width:100%;font-size:.875rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #cfd8d5;padding:.4rem;overflow-wrap:anywhere}.meta{color:#4b5b57;font-size:.9rem}.note{background:#eef4f2;padding:.75rem 1rem}';
+const STYLE = 'body{font:16px/1.55 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1.25rem;color:#1c2126;background:#fff}h1{font-size:1.75rem}h2{margin-top:2.5rem;border-bottom:1px solid #d8dcdf;padding-bottom:.3rem}article{border-top:1px solid #d8dcdf;padding:.75rem 0;break-inside:avoid}h3{margin:.25rem 0}table{border-collapse:collapse;width:100%;font-size:.875rem}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #d8dcdf;padding:.4rem;overflow-wrap:anywhere}.meta{color:#565f68;font-size:.9rem}.note{background:#f4f5f6;padding:.75rem 1rem}';
 
 export function toHtml(a: Assessment): string {
   const h = escapeHtml;
