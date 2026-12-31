@@ -35,3 +35,83 @@ export interface Capability { id: string; label: string; status: CapabilityStatu
 export type InventoryResult =
   | { status: 'ok'; extensions: ExtensionRecord[]; limitations: Limitation[] }
   | { status: 'permission_missing' | 'api_unavailable' | 'api_error'; message: string };
+
+export type ChangeKind = 'installed' | 'removed' | 'no_longer_reported' | 'enabled' | 'disabled' | 'version_changed' | 'permissions_expanded' | 'permissions_reduced';
+export interface Change {
+  kind: ChangeKind; extensionId: string; name: string; fromVersion: string | null; toVersion: string | null;
+  addedPermissions: string[]; removedPermissions: string[]; addedHosts: string[]; removedHosts: string[];
+  source: EvidenceSource; confidence: Confidence; statement: string;
+}
+/** A change with the period in which it happened. `notBefore` is the previous confirmed list. */
+export interface ChangeRecord extends Change { id: number; at: number; notBefore: number | null; browser: BrowserFamily; permission: PermissionStatus; limitations: string[] }
+
+export type RefreshSource = 'manual' | 'event' | 'startup' | 'alarm' | 'permission' | 'monitoring_started';
+export interface SnapshotInput {
+  at: number; source: RefreshSource; browser: { family: BrowserFamily; name: string; version: string };
+  permissions: PermissionState; extensions: ExtensionRecord[]; limitations: Limitation[];
+}
+export interface Snapshot extends SnapshotInput { id: number; confirmedAt: number }
+
+export type Nature = 'context_review' | 'declared_weakness' | 'policy_mismatch' | 'change_notice' | 'coverage_gap';
+export interface Finding {
+  id: string; ruleId: string; rulesetVersion: string; title: string; severity: Severity; nature: Nature;
+  subject: { kind: 'extension' | 'package'; id: string; name: string };
+  evidence: Evidence[]; confidence: Confidence; limitations: string[]; explanation: string; recommendation: string;
+  policyId?: string; exception?: string;
+}
+export interface FindingRecord { id: string; finding: Finding; firstSeen: number; lastSeen: number; active: boolean }
+export type ReviewStatus = 'open' | 'reviewing' | 'accepted_risk' | 'done';
+export interface ReviewInput { findingId: string; status: ReviewStatus; note: string; reason: string; acceptedUntil: number | null }
+export interface Review extends ReviewInput { updatedAt: number; history: { at: number; status: ReviewStatus }[] }
+
+export type PolicyCondition =
+  | { type: 'not_approved'; approvedIds: string[] }
+  | { type: 'permission_denied'; permissions: string[] }
+  | { type: 'permission_not_expected'; extensionId: string; allowedPermissions: string[] }
+  | { type: 'host_scope_exceeds'; maxBreadth: ScopeBreadth }
+  | { type: 'install_type'; installTypes: string[] }
+  | { type: 'change'; kinds: ChangeKind[] };
+export interface Policy {
+  schema: 'browserguard.policy/1'; id: string; name: string; description: string; enabled: boolean;
+  rules: { id: string; severity: Severity; when: PolicyCondition }[];
+  exceptions: { extensionId: string; ruleId: string; reason: string }[];
+}
+export interface PolicyResult { policyId: string; ruleId: string; mismatches: number; passes: number; unknown: number }
+
+export type ScopeBreadth = 'unrecognized' | 'local' | 'browser_pages' | 'single_host' | 'domain_and_subdomains' | 'files' | 'broad_suffix' | 'all_sites';
+export interface HostScope { pattern: string; breadth: ScopeBreadth }
+export interface CodeReference { category: 'browser_api' | 'dynamic_execution' | 'remote_code' | 'network' | 'url_literal' | 'obfuscation'; name: string; origin?: string; line: number; column: number; count: number }
+export interface ManifestReport {
+  manifestVersion: number | null; name: string | null; version: string | null; description: string | null; claimedId: string | null; hasPublicKey: boolean;
+  permissions: { required: string[]; optional: string[] }; hosts: { required: HostScope[]; optional: HostScope[] };
+  contentScripts: { matches: HostScope[]; excludeMatches: string[]; scripts: string[]; styles: string[]; allFrames: boolean; mainWorld: boolean; matchOriginAsFallback: boolean; runAt: string | null }[];
+  background: { kind: string; files: string[]; persistent: boolean } | null;
+  webAccessible: { resources: string[]; matches: HostScope[]; extensionIds: string[] }[];
+  external: { matches: HostScope[]; extensionIds: string[]; anyExtension: boolean } | null;
+  csp: { allowsEval: boolean; allowsWasm: boolean; allowsInline: boolean; remoteScriptOrigins: string[]; hasSandboxPolicy: boolean } | null;
+  updateOrigin: string | null; resourceReferences: string[]; unsupportedKeys: string[]; evidence: Evidence[]; limitations: Limitation[];
+}
+export type EntryStatus = 'directory' | 'analyzed' | 'hashed_only' | 'refused' | 'over_limit' | 'damaged' | 'skipped' | 'not_reached';
+export interface PackageReport {
+  fileName: string; format: 'zip' | 'crx3' | 'manifest'; size: number; sha256: string;
+  entries: { name: string; size: number; compressedSize: number; fileType: string; sha256: string | null; issues: string[]; status: EntryStatus }[];
+  inflatedBytes: number; manifestPath: string | null; manifest: ManifestReport | null;
+  scripts: { file: string; parsed: boolean; minified: boolean; references: CodeReference[]; limitations: Limitation[] }[];
+  html: { file: string; localScripts: number; inlineScripts: number; eventHandlers: number; remoteScripts: string[] }[];
+  missingReferences: string[]; complete: boolean; limitations: Limitation[];
+}
+export interface PackageResult { report: PackageReport; findings: Finding[] }
+export interface SavedPackage extends PackageResult { sha256: string; savedAt: number }
+
+export type CoverageReason = 'not_running' | 'permission_missing' | 'user';
+export interface CoverageRecord { id: number; kind: 'monitoring' | 'gap'; from: number; to: number | null; reason: CoverageReason }
+
+export interface Preferences { monitoring: boolean; intervalMinutes: number; notify: boolean; theme: 'system' | 'light' | 'dark'; retentionDays: number; maxSnapshots: number }
+export interface Attempt { at: number; status: InventoryResult['status']; message: string }
+export interface Status {
+  browser: { family: BrowserFamily; name: string; version: string };
+  permissions: PermissionState; capabilities: Capability[]; prefs: Preferences;
+  monitoring: { enabled: boolean; effective: boolean; scheduled: boolean; since: number | null; reason: CoverageReason | null };
+  lastAssessment: number | null; lastAttempt: Attempt | null;
+  counts: { extensions: number; enabled: number; review: number; recentChanges: number };
+}
