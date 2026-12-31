@@ -466,6 +466,10 @@ fn csp(r: &mut Reader, map: &Map<String, Value>) -> Option<Csp> {
             return None;
         }
     };
+    let given = map.get("content_security_policy").and_then(|v| v.as_str().or_else(|| v.get("extension_pages")?.as_str()));
+    if given.is_some_and(|g| crate::text::units(g) > 8192) {
+        r.limitations.push(Limitation::new("list_truncated", "Only the first 8192 characters of the security policy were read."));
+    }
     let policy = policy.to_lowercase();
     let directives: Vec<Vec<&str>> = policy.split(';').map(|d| d.split_whitespace().collect()).collect();
     let sources = |name: &str| directives.iter().find(|d| d.first() == Some(&name)).map(|d| d.iter().skip(1).copied().collect::<Vec<_>>());
@@ -481,6 +485,11 @@ fn csp(r: &mut Reader, map: &Map<String, Value>) -> Option<Csp> {
         .collect();
     remote.sort();
     remote.dedup();
+    if remote.len() > MAX_SOURCES {
+        remote.truncate(MAX_SOURCES);
+        r.limitations
+            .push(Limitation::new("list_truncated", format!("Only the first {MAX_SOURCES} script sources of the policy were kept.")));
+    }
     Some(Csp {
         allows_eval: scripts.contains(&"'unsafe-eval'"),
         allows_wasm: scripts.contains(&"'wasm-unsafe-eval'"),
@@ -489,6 +498,8 @@ fn csp(r: &mut Reader, map: &Map<String, Value>) -> Option<Csp> {
         has_sandbox_policy,
     })
 }
+
+const MAX_SOURCES: usize = 1000;
 
 fn gecko(r: &mut Reader, map: &Map<String, Value>) -> (Option<String>, Option<String>) {
     let settings = ["browser_specific_settings", "applications"].iter().find_map(|k| map.get(*k)).and_then(Value::as_object);

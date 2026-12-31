@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { createAdapter } from '../../src/platform/adapter.ts';
 import { createBackup, MAX_BACKUP_BYTES, parseBackup, writeBackup } from '../../src/store/backup.ts';
 import { claimStore, isMainStore } from '../../src/store/identity.ts';
 import { MIGRATIONS, openDatabase, Store } from '../../src/store/store.ts';
@@ -155,6 +156,19 @@ describe('backup', () => {
     await s.savePolicy({ schema: 'browserguard.policy/1', id: 'x'.repeat(500), name: 'n', description: '', enabled: true, rules: [], exceptions: [] });
     const dump = await s.dump();
     expect(() => writeBackup(dump, 5)).toThrow(/backup/);
+  });
+  it('long texts from another extension never prevent a backup', async () => {
+    const adapter = createAdapter({ runtime: { id: 'self' } } as never, 'chromium');
+    for (const over of [{ description: '\u{1f389}'.repeat(400) }, { name: '\u{1f389}'.repeat(200) }, { name: `a${'\u{1f389}'.repeat(200)}` }, { homepageUrl: `https://${'a'.repeat(600)}.example/` }, { hostPermissions: [`https://${'\u{1f600}'.repeat(1100)}/*`] }]) {
+      const e = adapter.normalize({ id: 'a', name: 'n', version: '1', enabled: true, type: 'extension', permissions: [], hostPermissions: [], description: '', ...over } as never);
+      if (!e) throw new Error('expected an extension');
+      expect(JSON.stringify(e)).not.toMatch(/\\ud[89ab]/i);
+      const s = await fresh();
+      await s.commitRefresh({ snapshot: snapshot(1, [e]), changes: [], notBefore: null });
+      const dump = await s.dump();
+      expect(() => writeBackup(dump, 5)).not.toThrow();
+      await s.clearAll();
+    }
   });
   it('huge identifiers in a backup do not stop later writes', async () => {
     const b = createBackup(await (await filled()).dump(), 5);

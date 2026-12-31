@@ -11,7 +11,7 @@ BrowserGuard asks only when you press a button in the permission center. You can
 
 ## About `management`
 
-Browsers have no read-only version of this permission. The same permission also lets an extension turn other extensions on or off, and the browser's question says so. BrowserGuard contains no code that does that. The build fails if such a function appears in the packaged files.
+Browsers have no read-only version of this permission. The same permission also lets an extension turn other extensions on or off, and the browser's question says so. BrowserGuard contains no code that does that. The release check (`npm run verify:dist`, also part of `npm run package`) fails if such a function appears in the packaged files.
 
 ## Never requested
 

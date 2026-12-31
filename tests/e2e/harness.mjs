@@ -38,7 +38,12 @@ export async function startDisplay() {
   return { display, stop: () => { p.kill(); } };
 }
 
-const temp = (name) => mkdtempSync(path.join(tmpdir(), `browserguard-${name}-`));
+/** A new folder that is deleted when the test process ends. */
+export function temp(name) {
+  const folder = mkdtempSync(path.join(tmpdir(), `browserguard-${name}-`));
+  process.once('exit', () => { rmSync(folder, { recursive: true, force: true }); });
+  return folder;
+}
 
 export async function launchChromium({ extensions = [path.join(root, 'dist/chromium')], profile = temp('chromium'), keepProfile = false } = {}) {
   const screen = await startDisplay();

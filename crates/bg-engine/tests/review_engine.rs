@@ -222,3 +222,107 @@ fn manifest_details_are_resolved_or_stated() {
     assert_eq!(m["manifest"]["csp"]["remoteScriptOrigins"], json!(["https://e.example", "localhost:3000"]));
     assert!(m["manifest"]["limitations"].to_string().contains("include_globs"));
 }
+
+#[test]
+fn a_page_never_hides_a_script_and_still_counts_as_complete() {
+    const S: &str = "<script src=code.txt></script>";
+    let page_of = |name: &str, html: &str| {
+        package(&[("manifest.json", MANIFEST), (name, html.as_bytes()), ("code.txt", b"eval(x);chrome.cookies.getAll({})")])
+    };
+    let found = |p: &Value| p["report"]["scripts"].to_string().contains("eval");
+    // The script is read.
+    for (name, html) in [
+        ("p.html", S.to_owned()),
+        ("p.html", "<script href=a.js src=code.txt></script>".into()),
+        ("p.html", "<script src='code.txt?u=://'></script>".into()),
+        ("p.html", format!("<p></p a='<!--'>{S}")),
+        ("p.html", format!("<? <!-- >{S}")),
+        ("p.html", format!("<!x <!-- >{S}")),
+        ("p.html", "<script href=a.js>eval(1)</script>".into()),
+        ("p.html", "<script>a=1//</scripty\neval(1)</script>".into()),
+        ("p.html", format!("\0asm{S}")),
+        ("p.xhtml", format!("<title/>{S}")),
+        ("p.xhtml", format!("<script src='a.js'/>{S}")),
+        ("p.shtml", S.into()),
+        ("p.xht", S.into()),
+        ("p.xml", format!("<html xmlns='http://www.w3.org/1999/xhtml'>{S}</html>")),
+        ("p.page", S.into()),
+        ("p", format!("\n{S}")),
+    ] {
+        let p = page_of(name, &html);
+        assert!(found(&p), "{name}: {html}");
+    }
+    // Either the script is read, or the result says that it is not complete.
+    let padded: String = (0..2100).map(|i| format!("on{i}=x ")).collect();
+    for (name, html) in [
+        ("p.html", format!("<svg><![CDATA[><!--]]></svg>{S}-->")),
+        ("p.html", format!("<select><title>{S}</title></select>")),
+        ("p.html", format!("<!-- {S} -->")),
+        ("p.html", "<script><!--<script></script>\neval(1)</script>".into()),
+        ("p.html", "<iframe srcdoc='&lt;script src=code.txt>&lt;/script>'></iframe>".into()),
+        ("p.html", "<meta charset=iso-2022-jp><scr\u{1b}(Bipt src=code.txt></script>".into()),
+        ("p.html", "<script src='code&period;txt'></script><script src='gone&lowbar;.js'></script>".into()),
+        ("p.html", "<base href='/x/'><script src='data:text/javascript,eval(1)'></script>".into()),
+        ("p.html", "<script src='blob:x'></script>".into()),
+        ("p.html", format!("<script {padded} src=code.txt></script>")),
+        ("p.xhtml", "<!DOCTYPE html [<!ENTITY s \"&#60;script src='code.txt'/>\">]><html>&s;</html>".into()),
+        ("p.xml", "<?xml-stylesheet type='text/xsl' href='x.xsl'?><a/>".into()),
+    ] {
+        assert_eq!(page_of(name, &html)["report"]["complete"], false, "{name}: {html}");
+    }
+    // A file that is a page and also loaded as a script needs both readings.
+    let both =
+        package(&[("manifest.json", MANIFEST), ("p.html", b"<script src=c.html></script>"), ("c.html", b"eval(1)//<script>1</script>")]);
+    assert_eq!(both["report"]["complete"], false);
+    // Ordinary pages stay complete.
+    let ordinary = "<!DOCTYPE html><html><head><!-- a note --><title>T</title><style>a{}</style><script src='/code.txt' type=module></script></head><body><svg><path d='M0 0'/></svg></body></html>";
+    assert_eq!(page_of("p.html", ordinary)["report"]["complete"], true);
+}
+
+#[test]
+fn remote_scripts_are_named_in_unusual_pages() {
+    for html in [
+        "<script href=a.js src=https://h.example/x.js></script>",
+        "<? <!-- ><script src=https://h.example/x.js></script>",
+        "<!DOCTYPE html \"<!--\"><script src=https://h.example/x.js></script>",
+    ] {
+        assert!(!finding(&page(html.as_bytes()), "BG-PKG-002").is_null(), "{html}");
+    }
+    // Documentation is not a page, so nothing is claimed about it.
+    let p = package(&[("manifest.json", MANIFEST), ("README.md", b"<h1>x</h1>\n```\n<script src=https://h.example/x.js></script>")]);
+    assert!(finding(&p, "BG-PKG-002").is_null());
+    assert_eq!(p["report"]["complete"], false);
+}
+
+#[test]
+fn a_long_script_policy_is_cut_and_stated() {
+    let sources: String = (0..1500).map(|i| format!(" h{i}")).collect();
+    let m = manifest(
+        json!({"manifest_version": 3, "name": "x", "version": "1", "content_security_policy": {"extension_pages": format!("script-src{sources}")}}),
+    );
+    assert_eq!(m["manifest"]["csp"]["remoteScriptOrigins"].as_array().unwrap().len(), 1000);
+    assert!(m["manifest"]["limitations"].to_string().contains("list_truncated"));
+    assert_eq!(m["complete"], false);
+    let padded = format!("img-src {}; script-src 'unsafe-eval'", "a".repeat(9000));
+    for policy in [json!(padded), json!({"extension_pages": padded})] {
+        let m = manifest(json!({"manifest_version": 3, "name": "x", "version": "1", "content_security_policy": policy}));
+        assert!(m["manifest"]["limitations"].to_string().contains("list_truncated"));
+    }
+}
+
+#[test]
+fn a_policy_that_a_backup_could_not_hold_is_refused() {
+    let check = |rule: Value, exceptions: Value| {
+        serde_json::from_value::<bg_engine::policy::Policy>(
+            json!({"schema": "browserguard.policy/1", "id": "p", "name": "p", "description": "", "enabled": true, "rules": [{"id": "r", "severity": "low", "when": rule}], "exceptions": exceptions}),
+        )
+        .unwrap()
+        .check()
+    };
+    let long = "a".repeat(400);
+    let kinds = |n| json!({"type": "change", "kinds": vec!["installed"; n]});
+    assert!(check(kinds(1), json!([])).is_ok());
+    assert!(check(kinds(2), json!([])).is_err());
+    assert!(check(json!({"type": "permission_not_expected", "extensionId": long, "allowedPermissions": []}), json!([])).is_err());
+    assert!(check(kinds(1), json!([{"extensionId": long, "ruleId": "r", "reason": "x"}])).is_err());
+}

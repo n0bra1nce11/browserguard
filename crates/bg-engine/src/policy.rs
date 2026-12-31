@@ -12,6 +12,7 @@ use crate::text::units;
 pub const SCHEMA: &str = "browserguard.policy/1";
 const MAX_RULES: usize = 50;
 const MAX_VALUES: usize = 1000;
+const MAX_ID: usize = 256;
 const MAX_TEXT: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +107,9 @@ impl Policy {
             return Err(invalid("Each rule needs its own identifier."));
         }
         for e in &self.exceptions {
+            if units(&e.extension_id) > MAX_ID {
+                return Err(invalid("An extension identifier is too long."));
+            }
             if !ids.contains(e.rule_id.as_str()) {
                 return Err(invalid("An exception names a rule that does not exist."));
             }
@@ -114,6 +118,9 @@ impl Policy {
             }
         }
         for rule in &self.rules {
+            if matches!(&rule.when, Condition::PermissionNotExpected { extension_id, .. } if units(extension_id) > MAX_ID) {
+                return Err(invalid("An extension identifier is too long."));
+            }
             let values = match &rule.when {
                 Condition::NotApproved { approved_ids: v }
                 | Condition::PermissionDenied { permissions: v }
@@ -121,6 +128,9 @@ impl Policy {
                 | Condition::InstallType { install_types: v } => v,
                 Condition::HostScopeExceeds { .. } => continue,
                 Condition::Change { kinds } if kinds.is_empty() => return Err(invalid("A change rule needs at least one kind of change.")),
+                Condition::Change { kinds } if kinds.iter().enumerate().any(|(i, k)| kinds.iter().take(i).any(|o| o == k)) => {
+                    return Err(invalid("A change rule names the same kind of change twice."));
+                }
                 Condition::Change { .. } => continue,
             };
             if values.len() > MAX_VALUES || values.iter().any(|s| units(s) > 256) {

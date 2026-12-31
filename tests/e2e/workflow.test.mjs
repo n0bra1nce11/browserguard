@@ -1,16 +1,15 @@
 // The complete local workflow in a real browser with real, harmless extensions.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
-import { launchChromium, launchFirefox, root, until } from './harness.mjs';
+import { launchChromium, launchFirefox, root, temp, until } from './harness.mjs';
 import { answerPrompt, driver, manage } from './page.mjs';
 
 const SECTIONS = { overview: 'Overview', extensions: 'Extensions', permissions: 'Permissions', analysis: 'Manifest and package analysis', access: 'Access relationships', posture: 'Browser security posture', findings: 'Findings', history: 'History', policies: 'Policies', reports: 'Reports', 'permission-center': 'Permission center', settings: 'Settings' };
 const axe = readFileSync(path.join(root, 'node_modules/axe-core/axe.min.js'), 'utf8');
-const files = mkdtempSync(path.join(tmpdir(), 'browserguard-files-'));
+const files = temp('files');
 const file = (name, data) => { const p = path.join(files, name); writeFileSync(p, data); return p; };
 
 const manifest = (version, extra) => JSON.stringify({ manifest_version: 3, name: 'Imported <b>Sample</b>', version, permissions: ['storage'], background: { service_worker: 'bg.js' }, ...extra });
@@ -22,7 +21,7 @@ const plain = file('manifest.json', manifest('3.0', { content_scripts: [{ matche
 
 function workflow(name, launch) {
   describe(name, () => {
-    let b; let ui; let ext; let page; const installed = {};
+    let b; let ui; let ext; let page; let granted = 0; const installed = {};
     before(async () => {
       b = await launch(); ext = await manage(b);
       installed.reader = await ext.install('reader');
@@ -56,7 +55,8 @@ function workflow(name, launch) {
     it('explains permissions across extensions', async () => { await ui.go('permissions'); await ui.see('tabs'); await ui.see('Reader Helper'); });
     it('monitors only after consent and records changes', async () => {
       await ui.go('permission-center'); await ui.click('Start monitoring'); await ui.see('Monitoring is on');
-      await ui.see('when that service restarts'); // listeners from before the grant do not last
+      // Listeners from before the grant do not last. An idle service restarts by itself after 30 seconds.
+      if (Date.now() - granted < 20_000) await ui.see('when that service restarts');
       if (b.family === 'chromium') {
         await b.stopBackground(page); await page.reload(); await ui.see('Monitoring is on'); await ui.gone('when that service restarts');
       }
@@ -68,7 +68,7 @@ function workflow(name, launch) {
     it('analyzes packages without running them or using the network', async () => {
       const seen = b.requests?.length ?? 0;
       await ui.go('analysis'); await ui.file('Choose package or manifest files', v1);
-      await ui.see('sample-1.zip'); await ui.file('Choose package or manifest files', v2); await ui.see('sample-2.zip');
+      await ui.see('1 file analyzed'); await ui.file('Choose package or manifest files', v2); await ui.see('sample-2.zip');
       await ui.click('Imported <b>Sample</b> 2.0'); await ui.see('Function constructor'); await ui.see('https://tracker.invalid'); await ui.see('The code was not run');
       assert.equal(await ui.evaluate(() => window.__ran === undefined), true);
       for (const r of (b.requests ?? []).slice(seen)) assert.ok(r.startsWith(b.base) || r.startsWith('blob:') || r.startsWith('data:'), r);

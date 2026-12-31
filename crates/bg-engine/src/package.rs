@@ -138,7 +138,10 @@ pub struct PackageSession {
     /// Different remote script hosts that may still be listed.
     origins_left: usize,
     /// Files that a page or the manifest loads as scripts, in lower case.
-    script_names: HashSet<String>,
+    /// Files that something loads as a script, with the page that names them.
+    script_names: HashMap<String, Option<usize>>,
+    /// Files that were read as a whole script, not only as a page.
+    whole_scripts: HashSet<String>,
     /// The file with the default texts, in lower case, while the name still needs it.
     texts: Option<String>,
     report: PackageReport,
@@ -169,7 +172,7 @@ fn by_extension(name: &str) -> &'static str {
     match file.rsplit_once('.').map_or("", |(_, e)| e) {
         "js" | "mjs" | "cjs" => "javascript",
         "json" | "map" => "json",
-        "html" | "htm" | "xhtml" => "html",
+        "html" | "htm" | "shtml" | "shtm" | "ehtml" | "xhtml" | "xht" | "xhtm" => "html",
         "css" => "stylesheet",
         "wasm" => "webassembly",
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "avif" | "bmp" => "image",
@@ -202,6 +205,33 @@ fn classify(name: &str, data: &[u8]) -> &'static str {
         return named;
     }
     MAGIC.iter().find(|(m, _)| data.starts_with(m)).map_or(named, |(_, t)| t)
+}
+
+/// How a file can act as a page. The browser decides by name, and by content if the name says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    Page,
+    /// SVG and other XML. Reported only if it holds scripts.
+    Xml,
+    /// Could be shown as a page or as text.
+    Unsure,
+}
+
+fn page_kind(name: &str, data: &[u8]) -> Option<PageKind> {
+    let file = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+    let named = by_extension(name);
+    if named == "html" {
+        return Some(PageKind::Page);
+    }
+    if named == "svg" || matches!(extension, "xml" | "xsl" | "xslt" | "xbl" | "rdf") {
+        return Some(PageKind::Xml);
+    }
+    if matches!(named, "javascript" | "stylesheet" | "image" | "font" | "webassembly") || matches!(extension, "json" | "txt") {
+        return None;
+    }
+    let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data).trim_ascii_start();
+    (text.starts_with(b"<") && html::mentions_script(data)).then_some(if named == "other" { PageKind::Page } else { PageKind::Unsure })
 }
 
 fn choose_manifest(archive: &Archive) -> ManifestChoice {
@@ -317,7 +347,8 @@ impl PackageSession {
         };
         Ok(Self {
             origins_left: MAX_REMOTE_HOSTS,
-            script_names: HashSet::new(),
+            script_names: HashMap::new(),
+            whole_scripts: HashSet::new(),
             texts: None,
             archive,
             references_left: limits.max_references,
@@ -378,7 +409,7 @@ impl PackageSession {
                         .flat_map(|c| &c.scripts)
                         .chain(m.background.iter().flat_map(|b| &b.files))
                         .filter(|f| by_extension(f) != "html");
-                    self.script_names.extend(files.map(|f| html::resolve(&self.base, &name, f)));
+                    self.script_names.extend(files.map(|f| (html::resolve(&self.base, &name, f), None)));
                     if m.name.iter().chain(&m.description).any(|t| t.starts_with("__MSG_")) {
                         let locale = manifest::default_locale(&data).unwrap_or_default();
                         self.texts = Some(format!("{}_locales/{locale}/messages.json", self.base).to_lowercase());
@@ -399,8 +430,17 @@ impl PackageSession {
             manifest::apply_texts(m, &data, &limits);
             self.texts = None;
         }
-        if self.script_names.contains(&path) && !matches!(entry.file_type, "html" | "svg" | "webassembly") {
+        let page = page_kind(&name, &data);
+        if self.script_names.contains_key(&path) && page.is_none() && entry.file_type != "webassembly" {
             entry.file_type = "javascript";
+        }
+        if let Some(kind) = page {
+            if data.len() > limits.max_source_bytes {
+                entry.status = EntryStatus::HashedOnly;
+            } else {
+                self.page(index, name, &data, kind);
+            }
+            return;
         }
         match entry.file_type {
             "javascript" if self.options.skip_scripts || data.len() > limits.max_source_bytes => entry.status = EntryStatus::HashedOnly,
@@ -412,6 +452,7 @@ impl PackageSession {
                     entry.status = EntryStatus::HashedOnly;
                 }
                 self.references_left -= r.references.len();
+                self.whole_scripts.insert(name.clone());
                 self.report.scripts.push(ScriptReport {
                     file: name,
                     parsed: r.parsed,
@@ -420,23 +461,25 @@ impl PackageSession {
                     limitations: r.limitations,
                 });
             }
-            "html" | "svg" if data.len() <= limits.max_source_bytes => self.page(index, name, &data),
-            "html" | "svg" => entry.status = EntryStatus::HashedOnly,
             _ => {}
         }
     }
 
     /// Reads a page, its script addresses and the code inside it.
-    fn page(&mut self, index: usize, name: String, data: &[u8]) {
+    fn page(&mut self, index: usize, name: String, data: &[u8], kind: PageKind) {
         let mut page = html::scan(&name, data);
-        if self.report.entries.get(index).is_some_and(|e| e.file_type == "svg")
-            && page.report.remote_scripts.is_empty()
-            && page.local.is_empty()
-            && page.inline.is_empty()
-        {
+        if kind != PageKind::Page && !page.cut && page.report.remote_scripts.is_empty() && page.local.is_empty() && page.inline.is_empty() {
             return;
         }
-        self.script_names.extend(page.local.iter().map(|l| html::resolve(&self.base, &name, l)));
+        for l in &page.local {
+            self.script_names.entry(html::resolve(&self.base, &name, l)).or_insert(Some(index));
+        }
+        if kind == PageKind::Unsure {
+            if let Some(entry) = self.report.entries.get_mut(index) {
+                entry.status = EntryStatus::HashedOnly;
+            }
+            return;
+        }
         let hosts = &mut page.report.remote_scripts;
         let mut partial = page.cut || hosts.len() > self.origins_left;
         hosts.truncate(self.origins_left);
@@ -490,9 +533,15 @@ impl PackageSession {
                 .push(Limitation::new("name_not_resolved", "The name is a reference to a text file that was not found or not read."));
         }
         // A page can load any file as a script, even another page.
-        let read: HashSet<&str> = r.scripts.iter().map(|s| s.file.as_str()).collect();
         for e in &mut r.entries {
-            if e.status == EntryStatus::Analyzed && self.script_names.contains(&e.name.to_lowercase()) && !read.contains(e.name.as_str()) {
+            let named = self.script_names.remove(&e.name.to_lowercase()).is_some();
+            if named && e.status == EntryStatus::Analyzed && !self.whole_scripts.contains(&e.name) {
+                e.status = EntryStatus::HashedOnly;
+            }
+        }
+        // A page that loads a script nobody found may have been understood wrongly.
+        for page in self.script_names.values().flatten() {
+            if let Some(e) = r.entries.get_mut(*page).filter(|e| e.status == EntryStatus::Analyzed) {
                 e.status = EntryStatus::HashedOnly;
             }
         }

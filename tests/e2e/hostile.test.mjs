@@ -1,15 +1,14 @@
 // Hostile files, hostile names and other extensions, in real browsers.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
-import { launchChromium, launchFirefox, root } from './harness.mjs';
+import { launchChromium, launchFirefox, root, temp } from './harness.mjs';
 import { answerPrompt, driver, manage } from './page.mjs';
 
-const dir = mkdtempSync(path.join(tmpdir(), 'browserguard-hostile-'));
+const dir = temp('hostile');
 const save = (name, data) => { const p = path.join(dir, name); writeFileSync(p, data); return p; };
 const manifest = (name, extra = {}) => strToU8(JSON.stringify({ manifest_version: 3, name, version: '1.0', ...extra }));
 const deep = `${'['.repeat(150_000)}${']'.repeat(150_000)}`;

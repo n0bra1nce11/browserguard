@@ -1,5 +1,7 @@
-//! Tag-level scan of packaged pages. It is not a full HTML parser. Where parsers could
-//! disagree, it prefers to report a script too many over missing one.
+//! Tag-level scan of packaged pages. It is not a full HTML parser, so one rule keeps it
+//! honest: every `<script` in a page is either read, or the page is marked as cut.
+use std::collections::HashSet;
+
 use serde::Serialize;
 
 use crate::text::origin_only;
@@ -27,7 +29,7 @@ pub struct Page {
     /// Script addresses inside the package, after the page's base address was applied.
     pub local: Vec<String>,
     pub inline: Vec<Inline>,
-    /// True if a limit left something out.
+    /// True if something was left out, or if a browser could read the page differently.
     pub cut: bool,
 }
 
@@ -102,6 +104,9 @@ fn address(value: &str) -> String {
 
 struct Tag {
     attributes: Vec<(String, String)>,
+    /// Ends with `/>`, which closes an element in XML.
+    empty: bool,
+    dropped: bool,
     after: usize,
 }
 impl Tag {
@@ -114,11 +119,12 @@ impl Tag {
 /// Reads attributes until the closing `>`.
 fn attributes(b: &[u8], mut at: usize) -> Tag {
     let mut out: Vec<(String, String)> = Vec::new();
+    let mut dropped = false;
     let byte = |i: usize| b.get(i).copied();
     let text = |from: usize, to: usize| String::from_utf8_lossy(b.get(from..to).unwrap_or_default()).into_owned();
     while let Some(c) = byte(at) {
         if c == b'>' {
-            return Tag { attributes: out, after: at + 1 };
+            return Tag { attributes: out, after: at + 1, empty: at > 0 && byte(at - 1) == Some(b'/'), dropped };
         }
         if c.is_ascii_whitespace() || c == b'/' || c == b'=' {
             at += 1;
@@ -155,12 +161,14 @@ fn attributes(b: &[u8], mut at: usize) -> Tag {
                 value = text(from, at);
             }
         }
-        let important = matches!(name.as_str(), "src" | "href" | "xlink:href" | "type") || name.starts_with("on");
+        let important = matches!(name.as_str(), "src" | "href" | "xlink:href" | "type" | "srcdoc") || name.starts_with("on");
         if out.len() < MAX_ATTRIBUTES || (important && out.len() < 10 * MAX_ATTRIBUTES) {
             out.push((name, decode(&value)));
+        } else {
+            dropped = true;
         }
     }
-    Tag { attributes: out, after: at }
+    Tag { attributes: out, after: at, empty: false, dropped }
 }
 
 /// Position after a comment that starts at `open`.
@@ -204,10 +212,12 @@ pub fn scan(file: &str, source: &[u8]) -> Page {
         _ => None,
     };
     let source = decoded.as_deref().unwrap_or(source);
-    let mut page = walk(file, source, true);
-    // Inside SVG and MathML, these elements hold markup. Both readings are combined.
-    if find(source, 0, b"<svg").is_some() || find(source, 0, b"<math").is_some() {
-        let other = walk(file, source, false);
+    let (mut page, mut seen) = walk(file, source, true);
+    // In XML, and inside SVG and MathML, these elements hold markup. Both readings are combined.
+    let xml = !file.rsplit('.').next().is_some_and(|e| ["html", "htm"].iter().any(|h| e.eq_ignore_ascii_case(h)));
+    if xml || find(source, 0, b"<svg").is_some() || find(source, 0, b"<math").is_some() {
+        let (other, more) = walk(file, source, false);
+        seen.extend(more);
         let (a, b) = (&mut page.report, &other.report);
         a.local_scripts = a.local_scripts.max(b.local_scripts);
         a.inline_scripts = a.inline_scripts.max(b.inline_scripts);
@@ -229,6 +239,12 @@ pub fn scan(file: &str, source: &[u8]) -> Page {
         }
         page.cut |= other.cut;
     }
+    // Entities and style sheets can create markup. Control characters can hide it from this scan.
+    page.cut |= source.contains(&0)
+        || source.contains(&0x1b)
+        || find(source, 0, b"<!entity").is_some()
+        || find(source, 0, b"<?xml-stylesheet").is_some()
+        || openers(source).any(|at| !seen.contains(&at));
     let r = &mut page.report;
     r.remote_scripts.sort();
     page.cut |= r.remote_scripts.len() > MAX_ORIGINS || page.inline.len() > MAX_INLINE;
@@ -237,7 +253,53 @@ pub fn scan(file: &str, source: &[u8]) -> Page {
     page
 }
 
-fn walk(file: &str, source: &[u8], raw_text: bool) -> Page {
+/// Every place where a script element could begin, whatever surrounds it.
+fn openers(source: &[u8]) -> impl Iterator<Item = usize> {
+    source.iter().enumerate().filter(|(_, c)| **c == b'<').map(|(i, _)| i).filter(|i| is_script(name_at(source, i + 1)))
+}
+
+/// Whether a file contains anything that could begin a script element.
+#[must_use]
+pub fn mentions_script(source: &[u8]) -> bool {
+    openers(source).next().is_some()
+}
+
+fn name_at(source: &[u8], from: usize) -> &[u8] {
+    let rest = source.get(from..).unwrap_or_default();
+    let end = rest.iter().position(|c| c.is_ascii_whitespace() || matches!(c, b'/' | b'>' | b'<')).unwrap_or(rest.len());
+    rest.get(..end).unwrap_or_default()
+}
+
+/// SVG scripts are named `svg:script` when a prefix is used.
+fn is_script(name: &[u8]) -> bool {
+    name.len()
+        .checked_sub(6)
+        .is_some_and(|at| name.get(at..).is_some_and(|n| n.eq_ignore_ascii_case(b"script")) && (at == 0 || name.get(at - 1) == Some(&b':')))
+}
+
+/// Position of the end tag of a text element. A longer name does not end it.
+fn end_tag(source: &[u8], mut at: usize, name: &str) -> usize {
+    let tag = format!("</{name}");
+    while let Some(i) = find(source, at, tag.as_bytes()) {
+        at = i + tag.len();
+        if source.get(at).is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'/' | b'>')) {
+            return i;
+        }
+    }
+    source.len()
+}
+
+/// Whether an address names its own scheme or host.
+fn is_absolute(address: &str) -> bool {
+    address.starts_with("//")
+        || address.split_once(':').is_some_and(|(s, _)| {
+            s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        })
+}
+
+/// Returns the page and the position of every script element that was read.
+fn walk(file: &str, source: &[u8], raw_text: bool) -> (Page, HashSet<usize>) {
+    let mut seen = HashSet::new();
     let mut r = HtmlReport { file: file.to_owned(), local_scripts: 0, inline_scripts: 0, event_handlers: 0, remote_scripts: Vec::new() };
     let (mut local, mut inline, mut cut) = (Vec::new(), Vec::new(), false);
     let mut base = String::new();
@@ -254,17 +316,27 @@ fn walk(file: &str, source: &[u8], raw_text: bool) -> Page {
             at = comment_end(source, open);
             continue;
         }
-        let mut end = open + 1;
-        while source.get(end).is_some_and(|c| !c.is_ascii_whitespace() && !matches!(c, b'/' | b'>' | b'<')) {
-            end += 1;
+        let next = source.get(open + 1).copied();
+        if matches!(next, Some(b'!' | b'?' | b'/')) {
+            // End tags can carry attributes. Everything else here is a comment up to the next `>`.
+            at = if next == Some(b'/') && source.get(open + 2).is_some_and(u8::is_ascii_alphabetic) {
+                attributes(source, open + 2).after
+            } else {
+                source.get(open..).and_then(|s| s.iter().position(|c| *c == b'>')).map_or(source.len(), |i| open + i + 1)
+            };
+            continue;
         }
-        if !source.get(open + 1).is_some_and(u8::is_ascii_alphabetic) {
+        if !next.is_some_and(|c| c.is_ascii_alphabetic()) {
             at = open + 1;
             continue;
         }
-        let name = String::from_utf8_lossy(source.get(open + 1..end).unwrap_or_default()).to_ascii_lowercase();
+        let name = name_at(source, open + 1);
+        let end = open + 1 + name.len();
+        let name = String::from_utf8_lossy(name).to_ascii_lowercase();
         let tag = attributes(source, end);
         at = tag.after;
+        // A page inside an attribute is not read.
+        cut |= tag.dropped || tag.attributes.iter().any(|(n, _)| n == "srcdoc");
         for (_, code) in tag.attributes.iter().filter(|(n, _)| n.len() > 2 && n.starts_with("on")) {
             r.event_handlers = r.event_handlers.saturating_add(1);
             if inline.len() <= MAX_INLINE {
@@ -276,48 +348,50 @@ fn walk(file: &str, source: &[u8], raw_text: bool) -> Page {
             continue;
         }
         if raw_text && RAW.contains(&name.as_str()) {
-            at = find(source, at, format!("</{name}").as_bytes()).unwrap_or(source.len());
+            at = end_tag(source, at, &name);
             continue;
         }
-        // SVG scripts are named `svg:script` when a prefix is used.
-        if name != "script" && !name.ends_with(":script") {
+        if !is_script(name.as_bytes()) {
             continue;
         }
+        seen.insert(open);
         let body = at;
-        at = find(source, at, b"</script").unwrap_or(source.len());
-        let Some(src) = tag.get(&["src", "href", "xlink:href"]).map(address) else {
+        if raw_text || !tag.empty {
+            at = end_tag(source, at, &name);
+        }
+        // HTML uses `src` and SVG uses `href`. All that are present are read.
+        let addresses: Vec<String> = ["src", "href", "xlink:href"].iter().filter_map(|n| tag.get(&[n])).map(address).collect();
+        if tag.get(&["src"]).is_none() && (addresses.is_empty() || at > body) {
             r.inline_scripts = r.inline_scripts.saturating_add(1);
             if runs_as_code(tag.get(&["type"])) && inline.len() <= MAX_INLINE {
                 let code = String::from_utf8_lossy(source.get(body..at).unwrap_or_default()).into_owned();
                 inline.push(Inline { line: line_at(body), code });
             }
-            continue;
-        };
-        let absolute = src.starts_with("//") || src.contains("://");
-        let full = if absolute || base.is_empty() { src } else { join(&base, &src) };
-        if full.starts_with("//") || full.contains("://") {
-            if let Some(origin) = origin_only(&full)
-                && !r.remote_scripts.contains(&origin)
-            {
-                if r.remote_scripts.len() <= MAX_ORIGINS {
-                    r.remote_scripts.push(origin);
+        }
+        for src in addresses {
+            let full = if is_absolute(&src) || base.is_empty() { src } else { join(&base, &src) };
+            if !is_absolute(&full) {
+                r.local_scripts = r.local_scripts.saturating_add(1);
+                if local.len() < MAX_LOCAL {
+                    local.push(full);
                 } else {
                     cut = true;
                 }
+                continue;
             }
-        } else if full.to_ascii_lowercase().starts_with("data:") {
-            r.inline_scripts = r.inline_scripts.saturating_add(1);
-            cut = true;
-        } else {
-            r.local_scripts = r.local_scripts.saturating_add(1);
-            if local.len() < MAX_LOCAL {
-                local.push(full);
-            } else {
-                cut = true;
+            match origin_only(&full) {
+                Some(origin) if r.remote_scripts.contains(&origin) => {}
+                Some(origin) if r.remote_scripts.len() <= MAX_ORIGINS => r.remote_scripts.push(origin),
+                Some(_) => cut = true,
+                // `data:` and similar addresses hold the code themselves.
+                None => {
+                    r.inline_scripts = r.inline_scripts.saturating_add(1);
+                    cut = true;
+                }
             }
         }
     }
-    Page { report: r, local, inline, cut }
+    (Page { report: r, local, inline, cut }, seen)
 }
 
 fn join(base: &str, path: &str) -> String {

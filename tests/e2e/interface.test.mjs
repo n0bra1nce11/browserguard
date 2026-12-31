@@ -1,16 +1,15 @@
 // Behavior of the dashboard that a person relies on between its sections.
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
-import { launchChromium, launchFirefox, until } from './harness.mjs';
+import { launchChromium, launchFirefox, temp, until } from './harness.mjs';
 import { answerPrompt, driver, manage } from './page.mjs';
 
 // A place behind UTC shows mistakes in the conversion of days.
 process.env.TZ = 'America/Los_Angeles';
-const files = mkdtempSync(path.join(tmpdir(), 'browserguard-files-'));
+const files = temp('files');
 const file = (name, data) => { const p = path.join(files, name); writeFileSync(p, data); return p; };
 const sample = file('sample.zip', zipSync({ 'manifest.json': strToU8('{"manifest_version":3,"name":"Sample","version":"1","permissions":["cookies"]}') }));
 const broken = file('broken.zip', 'PK\u0003\u0004 no');
